@@ -1,0 +1,101 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:../data/pef.db"
+}
+
+model GlobalSettings {
+  id                String @id @default(uuid())
+  maxConcurrentJobs Int    @default(1)
+  maxJobsPerHour    Int    @default(0)
+  scheduleWindow    String // JSON
+}
+
+model Library {
+  id          String   @id @default(uuid())
+  name        String
+  path        String   @unique
+  autoScan    Boolean  @default(false)
+  profileIds  String   @default("[]") // JSON
+  
+  videos      Video[]
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model CompressionProfile {
+  id              String  @id @default(uuid())
+  name            String
+  type            String  @default("ENCODE")
+
+  encoder         String?
+  container       String?
+  videoCQ         Int?
+  videoMaxRate    Int?
+  noCrop          Boolean @default(false)
+  
+  defaultLanguage String? 
+  unknownLanguage String?
+  originalLanguage String?
+  audioFilter     String?
+  textFilter      String?
+  cleanForceFlag  Boolean @default(false)
+  noStreamsRename Boolean @default(false)
+  
+  brBracket       String?
+  tagFilter       String?
+  maxGrowthRatio  Int?
+  noFilterRemux   Boolean @default(false)
+  noGrowthRemux   Boolean @default(false)
+  
+  threads         Int?
+  noBackup        Boolean @default(false)
+  backupDir       String?
+  tmpDir          String?
+  forceEncode     Boolean @default(false)
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model Video {
+  id              String   @id @default(uuid())
+  filename        String
+  absolutePath    String   @unique
+  
+  // Sizes
+  originalSizeBytes   BigInt   @default(0)
+  compressedSizeBytes BigInt?  // Null if never compressed
+  lastModified        DateTime
+  
+  // Technical Metadata (ffprobe)
+  duration        Float?
+  width           Int?
+  height          Int?
+  bitrate         Int?
+  videoCodec      String?
+  audioCodecs     String?
+  
+  // Series/NFO Metadata
+  seriesTitle     String?
+  season          Int?
+  episode         Int?
+  
+  // Queue Status
+  status          String   @default("UNTESTED")
+  matchedProfileId String?
+  
+  libraryId       String
+  library         Library  @relation(fields: [libraryId], references:[id], onDelete: Cascade)
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([status])
+  @@index([libraryId])
+  @@index([createdAt])
+}

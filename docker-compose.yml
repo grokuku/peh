@@ -1,0 +1,35 @@
+services:
+  pef-app:
+    container_name: pef-app
+    build:
+      context: .
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      # Absolute path to prevent SQLite directory resolution errors
+      - DATABASE_URL=file:/app/data/pef.db
+      - REDIS_HOST=pef-redis
+      - REDIS_PORT=6379
+      - NODE_ENV=production
+      - POUILLE_CONTAINER_NAME=Pouille-encoder
+    volumes:
+      # Matches the absolute path declared in DATABASE_URL
+      - ./data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
+      # ⬇️ REMPLACE CECI par tes vrais dossiers vidéos ⬇️
+      - /volume1/video:/video 
+    depends_on:
+      - pef-redis
+    # Anticipation: Ensure database tables are created before starting the server
+    command: sh -c "npx prisma db push && node dist/index.js"
+
+  pef-redis:
+    container_name: pef-redis
+    image: redis:alpine
+    restart: unless-stopped
+    volumes:
+      - pef_redis_data:/data
+
+volumes:
+  pef_redis_data:
