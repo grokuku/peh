@@ -4,7 +4,7 @@ generator client {
 
 datasource db {
   provider = "sqlite"
-  url      = "file:../data/pef.db"
+  url      = "file:../data/peh.db"
 }
 
 model GlobalSettings {
@@ -76,7 +76,7 @@ model Video {
   duration        Float?
   width           Int?
   height          Int?
-  bitrate         Int?
+  bitrate         BigInt?
   videoCodec      String?
   audioCodecs     String?
   

@@ -1,19 +1,8 @@
-import { useState, useMemo } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { 
-  ArrowLeft, 
-  Film, 
-  Clock, 
-  Monitor, 
-  CheckCircle, 
-  XCircle, 
-  AlertCircle,
-  Loader2,
-  Ban,
-  Play,
-  Search,
-  Filter,
-  MoreHorizontal,
-  Settings
+  ArrowLeft, Film, Clock, Monitor, CheckCircle, XCircle, AlertCircle,
+  Loader2, Ban, Play, Search, Filter, MoreHorizontal, Settings,
+  ArrowUpDown, ArrowUp, ArrowDown, ChevronLeft, ChevronRight
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
@@ -25,121 +14,178 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import type { Library, CompressionProfile, Video, VideoStatus } from '@/types';
+import type { Library, CompressionProfile } from '@/types';
 
 interface LibraryDetailProps {
   library: Library;
-  videos: Video[];
+  videos: any[]; // Ignoré, conservé pour compatibilité des props avec le parent
   profiles: CompressionProfile[];
   onBack: () => void;
   onSetBypass: (videoIds: string[], bypass: boolean, reason?: string) => void;
   onCompress: (videoId: string) => void;
 }
 
-type FilterStatus = 'all' | 'pending' | 'compressed' | 'bypassed' | 'compressing';
-
 export function LibraryDetail({ 
   library, 
-  videos, 
   profiles, 
   onBack, 
   onSetBypass, 
   onCompress 
 }: LibraryDetailProps) {
+  // Data State
+  const [serverVideos, setServerVideos] = useState<any[]>([]);
+  const [stats, setStats] = useState({ total: 0, pending: 0, compressed: 0, bypassed: 0, compressing: 0, totalSize: 0 });
+  const [isLoading, setIsLoading] = useState(false);
+  
+  // Pagination & Sort State
+  const [page, setPage] = useState(1);
+  const [limit] = useState(50);
+  const [totalVideos, setTotalVideos] = useState(0);
+  const[totalPages, setTotalPages] = useState(1);
+  const [sortBy, setSortBy] = useState('filename');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
+
+  // Filters State
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<FilterStatus>('all');
+  const[statusFilter, setStatusFilter] = useState('all');
+  const [codecFilter, setCodecFilter] = useState('all');
+  const [compressedFilter, setCompressedFilter] = useState('all');
+
+  // Selection State
   const [selectedVideos, setSelectedVideos] = useState<Set<string>>(new Set());
-  const [isBypassDialogOpen, setIsBypassDialogOpen] = useState(false);
-  const [bypassReason, setBypassReason] = useState('');
+  const[isBypassDialogOpen, setIsBypassDialogOpen] = useState(false);
+  const[bypassReason, setBypassReason] = useState('');
 
-  const filteredVideos = useMemo(() => {
-    return videos.filter(video => {
-      const matchesSearch = video.filename.toLowerCase().includes(searchQuery.toLowerCase());
-      const matchesStatus = statusFilter === 'all' || video.status === statusFilter;
-      return matchesSearch && matchesStatus;
-    });
-  }, [videos, searchQuery, statusFilter]);
+  const fetchStats = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/libraries/${library.id}/stats`);
+      if (res.ok) {
+        const data = await res.json();
+        setStats({
+          total: data.total,
+          pending: data.SHOULD_COMPRESS + data.UNTESTED,
+          compressed: data.SIZE_OK,
+          bypassed: data.BYPASSED,
+          compressing: data.COMPRESSING,
+          totalSize: data.totalSize
+        });
+      }
+    } catch (e) {
+      console.error('Failed to fetch stats', e);
+    }
+  },[library.id]);
 
-  const stats = useMemo(() => {
-    const total = videos.length;
-    const pending = videos.filter(v => v.status === 'pending' && v.needsCompression).length;
-    const compressed = videos.filter(v => v.status === 'compressed').length;
-    const bypassed = videos.filter(v => v.status === 'bypassed').length;
-    const compressing = videos.filter(v => v.status === 'compressing').length;
-    const totalSize = videos.reduce((acc, v) => acc + v.size, 0);
-    return { total, pending, compressed, bypassed, compressing, totalSize };
-  }, [videos]);
+  const fetchVideos = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      const queryParams = new URLSearchParams({
+        page: page.toString(),
+        limit: limit.toString(),
+        sortBy,
+        sortOrder,
+        ...(searchQuery && { search: searchQuery }),
+        ...(statusFilter !== 'all' && { status: statusFilter }),
+        ...(codecFilter !== 'all' && { codec: codecFilter }),
+        ...(compressedFilter !== 'all' && { isCompressed: compressedFilter })
+      });
+      
+      const res = await fetch(`/api/libraries/${library.id}/videos?${queryParams}`);
+      if (res.ok) {
+        const data = await res.json();
+        setServerVideos(data.data);
+        setTotalVideos(data.total);
+        setTotalPages(data.totalPages);
+      }
+    } catch (e) {
+      console.error('Failed to fetch videos', e);
+    } finally {
+      setIsLoading(false);
+    }
+  },[library.id, page, limit, sortBy, sortOrder, searchQuery, statusFilter, codecFilter, compressedFilter]);
+
+  useEffect(() => {
+    fetchStats();
+  }, [fetchStats]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      fetchVideos();
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [fetchVideos]);
+
+  // Handlers
+  const handleSort = (field: string) => {
+    if (sortBy === field) {
+      setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc');
+    } else {
+      setSortBy(field);
+      setSortOrder('asc');
+    }
+    setPage(1);
+  };
+
+  const SortIcon = ({ field }: { field: string }) => {
+    if (sortBy !== field) return <ArrowUpDown className="w-3 h-3 ml-2 text-slate-600" />;
+    return sortOrder === 'asc' ? <ArrowUp className="w-3 h-3 ml-2 text-blue-400" /> : <ArrowDown className="w-3 h-3 ml-2 text-blue-400" />;
+  };
 
   const formatSize = (bytes: number) => {
-    if (bytes === 0) return '0 B';
+    if (!bytes || bytes === 0) return '0 B';
     const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const sizes =['B', 'KB', 'MB', 'GB', 'TB'];
     const i = Math.floor(Math.log(bytes) / Math.log(k));
     return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
   };
 
   const formatDuration = (seconds: number) => {
+    if (!seconds) return '-';
     const hours = Math.floor(seconds / 3600);
     const mins = Math.floor((seconds % 3600) / 60);
-    const secs = seconds % 60;
+    const secs = Math.floor(seconds % 60);
     if (hours > 0) return `${hours}h ${mins}m`;
     if (mins > 0) return `${mins}m ${secs}s`;
     return `${secs}s`;
   };
 
-  const getStatusBadge = (status: VideoStatus, needsCompression: boolean) => {
+  const getStatusBadge = (status: string) => {
     switch (status) {
-      case 'pending':
-        return needsCompression ? (
-          <Badge className="bg-amber-500/20 text-amber-400 border-amber-500/30">
-            <AlertCircle className="w-3 h-3 mr-1" />
-            À compresser
-          </Badge>
-        ) : (
-          <Badge className="bg-slate-500/20 text-slate-400 border-slate-500/30">
-            <CheckCircle className="w-3 h-3 mr-1" />
-            OK
-          </Badge>
-        );
-      case 'compressed':
-        return (
-          <Badge className="bg-green-500/20 text-green-400 border-green-500/30">
-            <CheckCircle className="w-3 h-3 mr-1" />
-            Compressée
-          </Badge>
-        );
-      case 'bypassed':
-        return (
-          <Badge className="bg-slate-500/20 text-slate-400 border-slate-500/30">
-            <Ban className="w-3 h-3 mr-1" />
-            Bypassée
-          </Badge>
-        );
-      case 'compressing':
-        return (
-          <Badge className="bg-blue-500/20 text-blue-400 border-blue-500/30">
-            <Loader2 className="w-3 h-3 mr-1 animate-spin" />
-            En cours
-          </Badge>
-        );
-      case 'error':
-        return (
-          <Badge className="bg-red-500/20 text-red-400 border-red-500/30">
-            <XCircle className="w-3 h-3 mr-1" />
-            Erreur
-          </Badge>
-        );
+      case 'UNTESTED':
+        return <Badge className="bg-slate-500/20 text-slate-400 border-slate-500/30">En attente scan</Badge>;
+      case 'SIZE_OK':
+        return <Badge className="bg-green-500/20 text-green-400 border-green-500/30"><CheckCircle className="w-3 h-3 mr-1" />Taille OK</Badge>;
+      case 'SHOULD_COMPRESS':
+        return <Badge className="bg-amber-500/20 text-amber-400 border-amber-500/30"><AlertCircle className="w-3 h-3 mr-1" />À compresser</Badge>;
+      case 'COMPRESSING':
+        return <Badge className="bg-blue-500/20 text-blue-400 border-blue-500/30"><Loader2 className="w-3 h-3 mr-1 animate-spin" />En cours</Badge>;
+      case 'BYPASSED':
+        return <Badge className="bg-slate-500/20 text-slate-400 border-slate-500/30"><Ban className="w-3 h-3 mr-1" />Bypassée</Badge>;
+      case 'FORCE_COMPRESS':
+        return <Badge className="bg-purple-500/20 text-purple-400 border-purple-500/30">Forcée</Badge>;
+      case 'ERROR':
+        return <Badge className="bg-red-500/20 text-red-400 border-red-500/30"><XCircle className="w-3 h-3 mr-1" />Erreur</Badge>;
       default:
-        return null;
+        return <Badge variant="outline">{status}</Badge>;
     }
   };
 
+  const getProfileName = (profileId?: string) => {
+    if (!profileId) return '-';
+    const profile = profiles.find(p => p.id === profileId);
+    return profile ? profile.name : 'Profil inconnu';
+  };
+
   const toggleSelectAll = () => {
-    if (selectedVideos.size === filteredVideos.length) {
-      setSelectedVideos(new Set());
+    const currentIds = serverVideos.map(v => v.id);
+    const allSelected = currentIds.every(id => selectedVideos.has(id));
+    
+    const newSelected = new Set(selectedVideos);
+    if (allSelected) {
+      currentIds.forEach(id => newSelected.delete(id));
     } else {
-      setSelectedVideos(new Set(filteredVideos.map(v => v.id)));
+      currentIds.forEach(id => newSelected.add(id));
     }
+    setSelectedVideos(newSelected);
   };
 
   const toggleSelectVideo = (videoId: string) => {
@@ -152,22 +198,12 @@ export function LibraryDetail({
     setSelectedVideos(newSelected);
   };
 
-  const handleBypassSelected = () => {
-    onSetBypass(Array.from(selectedVideos), true, bypassReason);
-    setSelectedVideos(new Set());
-    setBypassReason('');
-    setIsBypassDialogOpen(false);
-  };
-
-  const handleUnbypassSelected = () => {
-    onSetBypass(Array.from(selectedVideos), false);
-    setSelectedVideos(new Set());
-  };
-
-  const getProfileName = (profileId?: string) => {
-    if (!profileId) return '-';
-    const profile = profiles.find(p => p.id === profileId);
-    return profile ? profile.name : 'Profil inconnu';
+  const handleActionAndRefresh = async (action: () => void) => {
+    action();
+    setTimeout(() => {
+      fetchVideos();
+      fetchStats();
+    }, 1000);
   };
 
   return (
@@ -179,103 +215,82 @@ export function LibraryDetail({
         </Button>
         <div className="flex-1">
           <h2 className="text-2xl font-bold text-white">{library.name}</h2>
-          <p className="text-slate-400 text-sm">{library.path}</p>
+          <p className="text-slate-400 text-sm">{library.path} • {formatSize(stats.totalSize)}</p>
         </div>
-        <Button 
-          variant="outline" 
-          className="gap-2"
-          onClick={() => {}}
-        >
+        <Button variant="outline" className="gap-2">
           <Settings className="w-4 h-4" />
           Configurer
         </Button>
       </div>
 
-      {/* Stats */}
+      {/* Stats Cards */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-        <Card className="bg-slate-900 border-slate-800">
-          <CardContent className="pt-4">
-            <div className="text-2xl font-bold text-white">{stats.total}</div>
-            <div className="text-xs text-slate-500">Total vidéos</div>
-          </CardContent>
-        </Card>
-        <Card className="bg-slate-900 border-slate-800">
-          <CardContent className="pt-4">
-            <div className="text-2xl font-bold text-amber-400">{stats.pending}</div>
-            <div className="text-xs text-slate-500">En attente</div>
-          </CardContent>
-        </Card>
-        <Card className="bg-slate-900 border-slate-800">
-          <CardContent className="pt-4">
-            <div className="text-2xl font-bold text-blue-400">{stats.compressing}</div>
-            <div className="text-xs text-slate-500">En cours</div>
-          </CardContent>
-        </Card>
-        <Card className="bg-slate-900 border-slate-800">
-          <CardContent className="pt-4">
-            <div className="text-2xl font-bold text-green-400">{stats.compressed}</div>
-            <div className="text-xs text-slate-500">Compressées</div>
-          </CardContent>
-        </Card>
-        <Card className="bg-slate-900 border-slate-800">
-          <CardContent className="pt-4">
-            <div className="text-2xl font-bold text-slate-400">{stats.bypassed}</div>
-            <div className="text-xs text-slate-500">Bypassées</div>
-          </CardContent>
-        </Card>
+        <Card className="bg-slate-900 border-slate-800"><CardContent className="pt-4"><div className="text-2xl font-bold text-white">{stats.total}</div><div className="text-xs text-slate-500">Total vidéos</div></CardContent></Card>
+        <Card className="bg-slate-900 border-slate-800"><CardContent className="pt-4"><div className="text-2xl font-bold text-amber-400">{stats.pending}</div><div className="text-xs text-slate-500">En attente / À traiter</div></CardContent></Card>
+        <Card className="bg-slate-900 border-slate-800"><CardContent className="pt-4"><div className="text-2xl font-bold text-blue-400">{stats.compressing}</div><div className="text-xs text-slate-500">En cours</div></CardContent></Card>
+        <Card className="bg-slate-900 border-slate-800"><CardContent className="pt-4"><div className="text-2xl font-bold text-green-400">{stats.compressed}</div><div className="text-xs text-slate-500">Compressées / Taille OK</div></CardContent></Card>
+        <Card className="bg-slate-900 border-slate-800"><CardContent className="pt-4"><div className="text-2xl font-bold text-slate-400">{stats.bypassed}</div><div className="text-xs text-slate-500">Bypassées</div></CardContent></Card>
       </div>
 
-      {/* Toolbar */}
-      <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
-        <div className="flex items-center gap-4">
-          {/* Search */}
+      {/* Filters Toolbar */}
+      <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between bg-slate-900/50 p-4 rounded-lg border border-slate-800">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
             <Input
-              placeholder="Rechercher une vidéo..."
+              placeholder="Rechercher..."
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-10 w-64 bg-slate-800 border-slate-700"
+              onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
+              className="pl-9 w-48 bg-slate-800 border-slate-700 h-9 text-sm"
             />
           </div>
           
-          {/* Filter */}
-          <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as FilterStatus)}>
-            <SelectTrigger className="w-40 bg-slate-800 border-slate-700">
-              <Filter className="w-4 h-4 mr-2" />
-              <SelectValue />
+          <Select value={statusFilter} onValueChange={(v) => { setStatusFilter(v); setPage(1); }}>
+            <SelectTrigger className="w-40 bg-slate-800 border-slate-700 h-9">
+              <Filter className="w-3 h-3 mr-2 text-slate-400" />
+              <SelectValue placeholder="Statut" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">Tous les statuts</SelectItem>
-              <SelectItem value="pending">En attente</SelectItem>
-              <SelectItem value="compressing">En cours</SelectItem>
-              <SelectItem value="compressed">Compressées</SelectItem>
-              <SelectItem value="bypassed">Bypassées</SelectItem>
+              <SelectItem value="all">Tous statuts</SelectItem>
+              <SelectItem value="UNTESTED">Non scanné</SelectItem>
+              <SelectItem value="SHOULD_COMPRESS">À compresser</SelectItem>
+              <SelectItem value="SIZE_OK">Taille OK</SelectItem>
+              <SelectItem value="BYPASSED">Bypassé</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Select value={codecFilter} onValueChange={(v) => { setCodecFilter(v); setPage(1); }}>
+            <SelectTrigger className="w-32 bg-slate-800 border-slate-700 h-9">
+              <SelectValue placeholder="Codec" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Tous codecs</SelectItem>
+              <SelectItem value="h264">H.264</SelectItem>
+              <SelectItem value="hevc">HEVC (H.265)</SelectItem>
+              <SelectItem value="mpeg4">MPEG-4</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Select value={compressedFilter} onValueChange={(v) => { setCompressedFilter(v); setPage(1); }}>
+            <SelectTrigger className="w-36 bg-slate-800 border-slate-700 h-9">
+              <SelectValue placeholder="Déjà compressé" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Tout</SelectItem>
+              <SelectItem value="true">Oui (Par Pouille)</SelectItem>
+              <SelectItem value="false">Non</SelectItem>
             </SelectContent>
           </Select>
         </div>
 
-        {/* Actions de sélection */}
         {selectedVideos.size > 0 && (
           <div className="flex items-center gap-2">
-            <span className="text-sm text-slate-400">{selectedVideos.size} sélectionnée(s)</span>
-            <Button 
-              variant="outline" 
-              size="sm"
-              onClick={() => setIsBypassDialogOpen(true)}
-              className="gap-2"
-            >
-              <Ban className="w-4 h-4" />
-              Bypass
+            <span className="text-sm text-slate-400 mr-2">{selectedVideos.size} sélectionnée(s)</span>
+            <Button variant="outline" size="sm" onClick={() => setIsBypassDialogOpen(true)} className="gap-2 h-9">
+              <Ban className="w-4 h-4" /> Bypass
             </Button>
-            <Button 
-              variant="outline" 
-              size="sm"
-              onClick={handleUnbypassSelected}
-              className="gap-2"
-            >
-              <CheckCircle className="w-4 h-4" />
-              Annuler bypass
+            <Button variant="outline" size="sm" onClick={() => handleActionAndRefresh(() => { onSetBypass(Array.from(selectedVideos), false); setSelectedVideos(new Set()); })} className="gap-2 h-9">
+              <CheckCircle className="w-4 h-4" /> Annuler bypass
             </Button>
           </div>
         )}
@@ -284,133 +299,135 @@ export function LibraryDetail({
       {/* Table */}
       <Card className="bg-slate-900 border-slate-800">
         <CardContent className="p-0">
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto min-h-[400px]">
             <Table>
               <TableHeader>
                 <TableRow className="border-slate-800 hover:bg-transparent">
                   <TableHead className="w-12">
                     <Checkbox 
-                      checked={selectedVideos.size === filteredVideos.length && filteredVideos.length > 0}
+                      checked={serverVideos.length > 0 && serverVideos.every(v => selectedVideos.has(v.id))}
                       onCheckedChange={toggleSelectAll}
                     />
                   </TableHead>
-                  <TableHead>Vidéo</TableHead>
-                  <TableHead>Statut</TableHead>
-                  <TableHead>Taille</TableHead>
-                  <TableHead>Durée</TableHead>
+                  <TableHead onClick={() => handleSort('filename')} className="cursor-pointer hover:bg-slate-800/50">
+                    <div className="flex items-center">Vidéo <SortIcon field="filename" /></div>
+                  </TableHead>
+                  <TableHead onClick={() => handleSort('status')} className="cursor-pointer hover:bg-slate-800/50">
+                    <div className="flex items-center">Statut <SortIcon field="status" /></div>
+                  </TableHead>
+                  <TableHead onClick={() => handleSort('originalSizeBytes')} className="cursor-pointer hover:bg-slate-800/50">
+                    <div className="flex items-center">Taille <SortIcon field="originalSizeBytes" /></div>
+                  </TableHead>
+                  <TableHead onClick={() => handleSort('duration')} className="cursor-pointer hover:bg-slate-800/50">
+                    <div className="flex items-center">Durée <SortIcon field="duration" /></div>
+                  </TableHead>
                   <TableHead>Résolution</TableHead>
                   <TableHead>Profil</TableHead>
                   <TableHead className="w-12"></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredVideos.map((video) => (
-                  <TableRow key={video.id} className="border-slate-800 hover:bg-slate-800/50">
-                    <TableCell>
-                      <Checkbox 
-                        checked={selectedVideos.has(video.id)}
-                        onCheckedChange={() => toggleSelectVideo(video.id)}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 bg-slate-800 rounded-lg flex items-center justify-center flex-shrink-0">
-                          <Film className="w-5 h-5 text-slate-400" />
+                {isLoading ? (
+                  <TableRow><TableCell colSpan={8} className="text-center py-12 text-slate-500"><Loader2 className="w-8 h-8 animate-spin mx-auto mb-2" />Chargement...</TableCell></TableRow>
+                ) : serverVideos.length === 0 ? (
+                  <TableRow><TableCell colSpan={8} className="text-center py-12 text-slate-500"><Film className="w-8 h-8 mx-auto mb-2 opacity-50" />Aucune vidéo trouvée</TableCell></TableRow>
+                ) : (
+                  serverVideos.map((video) => (
+                    <TableRow key={video.id} className="border-slate-800 hover:bg-slate-800/50">
+                      <TableCell>
+                        <Checkbox checked={selectedVideos.has(video.id)} onCheckedChange={() => toggleSelectVideo(video.id)} />
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 bg-slate-800 rounded-lg flex items-center justify-center flex-shrink-0">
+                            <Film className="w-5 h-5 text-slate-400" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-medium text-white truncate max-w-sm" title={video.filename}>{video.filename}</p>
+                            <p className="text-xs text-slate-500">
+                              {video.videoCodec?.toUpperCase() || 'Inconnu'} • {video.seriesTitle ? `${video.seriesTitle} (S${video.season || 0}E${video.episode || 0})` : 'Film'}
+                            </p>
+                          </div>
                         </div>
-                        <div className="min-w-0">
-                          <p className="font-medium text-white truncate max-w-xs" title={video.filename}>
-                            {video.filename}
-                          </p>
-                          <p className="text-xs text-slate-500">{video.codec.toUpperCase()} • {video.fps}fps</p>
+                      </TableCell>
+                      <TableCell>{getStatusBadge(video.status)}</TableCell>
+                      <TableCell>
+                        <div className="text-sm text-white">{formatSize(video.originalSizeBytes)}</div>
+                        {video.compressedSizeBytes && (
+                          <div className="text-xs text-green-400">→ {formatSize(video.compressedSizeBytes)}</div>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center gap-1 text-sm text-slate-300">
+                          <Clock className="w-4 h-4 text-slate-500" />
+                          {formatDuration(video.duration)}
                         </div>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      {getStatusBadge(video.status, video.needsCompression)}
-                      {video.bypassReason && (
-                        <p className="text-xs text-slate-500 mt-1">{video.bypassReason}</p>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <div className="text-sm text-white">{formatSize(video.size)}</div>
-                      {video.compressedSize && (
-                        <div className="text-xs text-green-400">
-                          → {formatSize(video.compressedSize)}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center gap-1 text-sm text-slate-300">
+                          <Monitor className="w-4 h-4 text-slate-500" />
+                          {video.width ? `${video.width}x${video.height}` : '-'}
                         </div>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center gap-1 text-sm text-slate-300">
-                        <Clock className="w-4 h-4 text-slate-500" />
-                        {formatDuration(video.duration)}
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center gap-1 text-sm text-slate-300">
-                        <Monitor className="w-4 h-4 text-slate-500" />
-                        {video.width}x{video.height}
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      {video.matchedProfileId ? (
-                        <Badge variant="secondary" className="bg-blue-500/20 text-blue-400">
-                          {getProfileName(video.matchedProfileId)}
-                        </Badge>
-                      ) : (
-                        <span className="text-slate-500">-</span>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" size="icon" className="text-slate-400">
-                            <MoreHorizontal className="w-4 h-4" />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="bg-slate-800 border-slate-700">
-                          {video.status === 'pending' && video.needsCompression && (
-                            <DropdownMenuItem onClick={() => onCompress(video.id)}>
-                              <Play className="w-4 h-4 mr-2" />
-                              Compresser maintenant
-                            </DropdownMenuItem>
-                          )}
-                          {video.status !== 'bypassed' ? (
-                            <DropdownMenuItem onClick={() => onSetBypass([video.id], true, 'Bypass manuel')}>
-                              <Ban className="w-4 h-4 mr-2" />
-                              Exclure (bypass)
-                            </DropdownMenuItem>
-                          ) : (
-                            <DropdownMenuItem onClick={() => onSetBypass([video.id], false)}>
-                              <CheckCircle className="w-4 h-4 mr-2" />
-                              Annuler le bypass
-                            </DropdownMenuItem>
-                          )}
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </TableCell>
-                  </TableRow>
-                ))}
+                      </TableCell>
+                      <TableCell>
+                        <div className="text-sm text-slate-400">
+                          {video.matchedProfileId ? (
+                            <Badge variant="secondary" className="bg-slate-800">{getProfileName(video.matchedProfileId)}</Badge>
+                          ) : '-'}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button variant="ghost" size="icon" className="text-slate-400"><MoreHorizontal className="w-4 h-4" /></Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="bg-slate-800 border-slate-700">
+                            {video.status === 'SHOULD_COMPRESS' && (
+                              <DropdownMenuItem onClick={() => handleActionAndRefresh(() => onCompress(video.id))}>
+                                <Play className="w-4 h-4 mr-2" /> Compresser
+                              </DropdownMenuItem>
+                            )}
+                            {video.status !== 'BYPASSED' ? (
+                              <DropdownMenuItem onClick={() => handleActionAndRefresh(() => onSetBypass([video.id], true, 'Bypass manuel'))}>
+                                <Ban className="w-4 h-4 mr-2" /> Exclure (Bypass)
+                              </DropdownMenuItem>
+                            ) : (
+                              <DropdownMenuItem onClick={() => handleActionAndRefresh(() => onSetBypass([video.id], false))}>
+                                <CheckCircle className="w-4 h-4 mr-2" /> Annuler bypass
+                              </DropdownMenuItem>
+                            )}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
               </TableBody>
             </Table>
           </div>
           
-          {filteredVideos.length === 0 && (
-            <div className="text-center py-12">
-              <Film className="w-12 h-12 text-slate-600 mx-auto mb-4" />
-              <p className="text-slate-400">Aucune vidéo trouvée</p>
+          {/* Pagination Controls */}
+          <div className="flex items-center justify-between px-4 py-3 border-t border-slate-800 bg-slate-900/50">
+            <div className="text-sm text-slate-400">
+              Affichage de {totalVideos === 0 ? 0 : (page - 1) * limit + 1} à {Math.min(page * limit, totalVideos)} sur {totalVideos}
             </div>
-          )}
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="sm" onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1}>
+                <ChevronLeft className="w-4 h-4" />
+              </Button>
+              <span className="text-sm text-slate-300 mx-2">Page {page} / {totalPages}</span>
+              <Button variant="outline" size="sm" onClick={() => setPage(p => Math.min(totalPages, p + 1))} disabled={page >= totalPages}>
+                <ChevronRight className="w-4 h-4" />
+              </Button>
+            </div>
+          </div>
         </CardContent>
       </Card>
 
       {/* Dialog Bypass */}
       <Dialog open={isBypassDialogOpen} onOpenChange={setIsBypassDialogOpen}>
         <DialogContent className="bg-slate-900 border-slate-800">
-          <DialogHeader>
-            <DialogTitle className="text-white">
-              Exclure {selectedVideos.size} vidéo(s) de la compression
-            </DialogTitle>
-          </DialogHeader>
+          <DialogHeader><DialogTitle className="text-white">Exclure {selectedVideos.size} vidéo(s)</DialogTitle></DialogHeader>
           <div className="py-4">
             <Label htmlFor="bypass-reason">Raison (optionnelle)</Label>
             <Input
@@ -422,12 +439,9 @@ export function LibraryDetail({
             />
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsBypassDialogOpen(false)}>
-              Annuler
-            </Button>
-            <Button onClick={handleBypassSelected} variant="secondary">
-              <Ban className="w-4 h-4 mr-2" />
-              Confirmer l'exclusion
+            <Button variant="outline" onClick={() => setIsBypassDialogOpen(false)}>Annuler</Button>
+            <Button onClick={() => handleActionAndRefresh(() => { onSetBypass(Array.from(selectedVideos), true, bypassReason); setIsBypassDialogOpen(false); setSelectedVideos(new Set()); setBypassReason(''); })} variant="secondary">
+              <Ban className="w-4 h-4 mr-2" /> Confirmer
             </Button>
           </DialogFooter>
         </DialogContent>

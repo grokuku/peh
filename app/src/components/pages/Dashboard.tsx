@@ -20,23 +20,25 @@ interface DashboardProps {
   onPageChange: (page: 'dashboard' | 'profiles' | 'libraries') => void;
 }
 
-export function Dashboard({ videos, libraries, profiles: _profiles, onPageChange }: DashboardProps) {
-  // Statistiques
-  const totalVideos = videos.length;
-  const pendingVideos = videos.filter(v => v.status === 'pending' && v.needsCompression).length;
-  const compressedVideos = videos.filter(v => v.status === 'compressed').length;
-  const bypassedVideos = videos.filter(v => v.status === 'bypassed').length;
-  const compressingVideos = videos.filter(v => v.status === 'compressing').length;
+export function Dashboard({ libraries, profiles: _profiles, onPageChange }: DashboardProps) {
+  // Statistiques calculées via les données de librairies
+  const totalVideos = libraries.reduce((acc, lib) => acc + (lib.videoCount || 0), 0);
+  const totalOriginalSize = libraries.reduce((acc, lib) => acc + (lib.totalSize || 0), 0);
   
-  const totalOriginalSize = videos.reduce((acc, v) => acc + v.originalSize, 0);
-  const totalCompressedSize = videos.reduce((acc, v) => acc + (v.compressedSize || v.originalSize), 0);
+  // TODO: Pour l'instant à 0, nécessitera un endpoint backend /api/stats
+  const pendingVideos = 0; 
+  const compressedVideos = 0;
+  const bypassedVideos = 0;
+  const compressingVideos = 0;
+  const totalCompressedSize = 0;
+  
   const spaceSaved = totalOriginalSize - totalCompressedSize;
   const spaceSavedPercent = totalOriginalSize > 0 ? (spaceSaved / totalOriginalSize) * 100 : 0;
 
   const formatSize = (bytes: number) => {
-    if (bytes === 0) return '0 B';
+    if (!bytes || bytes === 0) return '0 B';
     const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const sizes =['B', 'KB', 'MB', 'GB', 'TB'];
     const i = Math.floor(Math.log(bytes) / Math.log(k));
     return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
   };
@@ -186,8 +188,8 @@ export function Dashboard({ videos, libraries, profiles: _profiles, onPageChange
         <CardContent>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {libraries.map(lib => {
-              const libVideos = videos.filter(v => v.libraryId === lib.id);
-              const libPending = libVideos.filter(v => v.status === 'pending' && v.needsCompression).length;
+              const libVideosCount = lib.videoCount || 0;
+              const libPending = 0; // TODO: Necessite un appel API
               return (
                 <div 
                   key={lib.id} 
@@ -204,8 +206,8 @@ export function Dashboard({ videos, libraries, profiles: _profiles, onPageChange
                   </div>
                   <p className="text-xs text-slate-400 mb-3 line-clamp-1">{lib.path}</p>
                   <div className="flex items-center justify-between text-sm">
-                    <span className="text-slate-500">{libVideos.length} vidéos</span>
-                    <span className="text-slate-500">{formatSize(lib.totalSize * 1024 * 1024)}</span>
+                    <span className="text-slate-500">{libVideosCount} vidéos</span>
+                    <span className="text-slate-500">{formatSize(lib.totalSize)}</span>
                   </div>
                 </div>
               );

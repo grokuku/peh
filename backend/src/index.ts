@@ -16,7 +16,7 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 const scanQueue = new Queue('library-scan', { 
-    connection: { host: 'pef-redis', port: 6379 } 
+    connection: { host: 'peh-redis', port: 6379 } 
 });
 
 app.use(express.json());
@@ -28,11 +28,31 @@ app.get('/api/health', (req, res) => {
 // --- Libraries CRUD ---
 app.get('/api/libraries', async (req, res) => {
     try {
-        const libs = await prisma.library.findMany();
-        const parsedLibs = libs.map(l => ({
-            ...l,
-            profileIds: JSON.parse(l.profileIds)
-        }));
+        // On récupère les bibliothèques avec le compte des vidéos
+        const libs = await prisma.library.findMany({
+            include: {
+                _count: { select: { videos: true } }
+            }
+        });
+        
+        // On demande à la BDD de faire la somme des tailles par bibliothèque
+        const sizes = await prisma.video.groupBy({
+            by:['libraryId'],
+            _sum: { originalSizeBytes: true }
+        });
+
+        const parsedLibs = libs.map(l => {
+            // On associe la taille calculée à la bonne bibliothèque
+            const libSizeInfo = sizes.find(s => s.libraryId === l.id);
+            const libSize = libSizeInfo?._sum?.originalSizeBytes || 0n;
+            
+            return {
+                ...l,
+                profileIds: JSON.parse(l.profileIds),
+                videoCount: l._count.videos,
+                totalSize: Number(libSize) // Conversion du BigInt pour le JSON
+            };
+        });
         res.json(parsedLibs);
     } catch (err) {
         console.error('Error fetching libraries:', err);
@@ -51,7 +71,7 @@ app.post('/api/libraries', async (req, res) => {
                 profileIds: JSON.stringify(profileIds ||[])
             }
         });
-        res.json({ ...lib, profileIds: JSON.parse(lib.profileIds) });
+        res.json({ ...lib, profileIds: JSON.parse(lib.profileIds), videoCount: 0, totalSize: 0 });
     } catch (err) {
         console.error('Error creating library:', err);
         res.status(500).json({ error: 'Failed to create library' });
@@ -90,18 +110,125 @@ app.delete('/api/libraries/:id', async (req, res) => {
 });
 
 // --- Videos API ---
+
+// Legacy generic endpoint (Limited to 100 to prevent crash)
 app.get('/api/videos', async (req, res) => {
     try {
-        const videos = await prisma.video.findMany();
+        const videos = await prisma.video.findMany({ take: 100 });
         const mappedVideos = videos.map(v => ({
             ...v,
             originalSizeBytes: Number(v.originalSizeBytes),
-            compressedSizeBytes: v.compressedSizeBytes ? Number(v.compressedSizeBytes) : null
+            compressedSizeBytes: v.compressedSizeBytes ? Number(v.compressedSizeBytes) : null,
+            bitrate: v.bitrate ? Number(v.bitrate) : null
         }));
         res.json(mappedVideos);
     } catch (err) {
         console.error('Error fetching videos:', err);
         res.status(500).json({ error: 'Failed to fetch videos' });
+    }
+});
+
+// Server-side paginated endpoint for LibraryDetail
+app.get('/api/libraries/:id/videos', async (req, res) => {
+    try {
+        const { id } = req.params;
+        const page = parseInt(req.query.page as string) || 1;
+        const limit = parseInt(req.query.limit as string) || 50;
+        const sortBy = (req.query.sortBy as string) || 'filename';
+        const sortOrder = (req.query.sortOrder as string) === 'desc' ? 'desc' : 'asc';
+        
+        const search = req.query.search as string;
+        const status = req.query.status as string;
+        const codec = req.query.codec as string;
+        const isCompressedStr = req.query.isCompressed as string;
+
+        const where: any = { libraryId: id };
+
+        if (search) {
+            where.filename = { contains: search };
+        }
+        if (status && status !== 'all') {
+            where.status = status;
+        }
+        if (codec && codec !== 'all') {
+            where.videoCodec = codec;
+        }
+        if (isCompressedStr === 'true') {
+            where.compressedSizeBytes = { not: null };
+        } else if (isCompressedStr === 'false') {
+            where.compressedSizeBytes = null;
+        }
+
+        const skip = (page - 1) * limit;
+
+        const[total, videos] = await prisma.$transaction([
+            prisma.video.count({ where }),
+            prisma.video.findMany({
+                where,
+                orderBy: { [sortBy]: sortOrder },
+                skip,
+                take: limit
+            })
+        ]);
+
+        const mappedVideos = videos.map(v => ({
+            ...v,
+            originalSizeBytes: Number(v.originalSizeBytes),
+            compressedSizeBytes: v.compressedSizeBytes ? Number(v.compressedSizeBytes) : null,
+            bitrate: v.bitrate ? Number(v.bitrate) : null
+        }));
+
+        res.json({
+            data: mappedVideos,
+            total,
+            page,
+            totalPages: Math.ceil(total / limit)
+        });
+    } catch (err) {
+        console.error('Error fetching library videos:', err);
+        res.status(500).json({ error: 'Failed to fetch library videos' });
+    }
+});
+
+// Stats endpoint for LibraryDetail header
+app.get('/api/libraries/:id/stats', async (req, res) => {
+    try {
+        const { id } = req.params;
+        
+        const statusCounts = await prisma.video.groupBy({
+            by: ['status'],
+            where: { libraryId: id },
+            _count: { id: true }
+        });
+
+        const sizeAgg = await prisma.video.aggregate({
+            where: { libraryId: id },
+            _sum: { originalSizeBytes: true }
+        });
+
+        const stats = {
+            total: 0,
+            UNTESTED: 0,
+            SIZE_OK: 0,
+            SHOULD_COMPRESS: 0,
+            COMPRESSING: 0,
+            BYPASSED: 0,
+            FORCE_COMPRESS: 0,
+            ERROR: 0,
+            totalSize: sizeAgg._sum.originalSizeBytes ? Number(sizeAgg._sum.originalSizeBytes) : 0
+        };
+
+        statusCounts.forEach((item: any) => {
+            if (item.status in stats) {
+                (stats as any)[item.status] = item._count.id;
+            }
+            stats.total += item._count.id;
+        });
+
+        res.json(stats);
+    } catch (err) {
+        console.error('Error fetching stats:', err);
+        res.status(500).json({ error: 'Failed to fetch stats' });
     }
 });
 

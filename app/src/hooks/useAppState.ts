@@ -63,22 +63,21 @@ const mockProfiles: CompressionProfile[] =[
 export function useAppState() {
   const [profiles, setProfiles] = useState<CompressionProfile[]>(mockProfiles);
   const [libraries, setLibraries] = useState<Library[]>([]);
-  const[videos, setVideos] = useState<Video[]>([]);
+  
+  // La state des vidéos globales a été supprimée. 
+  // On garde une constante vide pour ne pas casser les props des composants parents
+  const videos: Video[] = [];
   const [jobs, _setJobs] = useState<CompressionJob[]>([]);
 
   // --- FETCH DATA (Chargement depuis la BDD) ---
   const fetchData = useCallback(async () => {
     try {
-      const [libsRes, vidsRes] = await Promise.all([
-        fetch('/api/libraries'),
-        fetch('/api/videos')
-      ]);
+      const libsRes = await fetch('/api/libraries');
       if (libsRes.ok) setLibraries(await libsRes.json());
-      if (vidsRes.ok) setVideos(await vidsRes.json());
     } catch (err) {
       console.error('Erreur lors du chargement des données initiales', err);
     }
-  },[]);
+  }, []);
 
   useEffect(() => {
     fetchData();
@@ -143,7 +142,6 @@ export function useAppState() {
       const res = await fetch(`/api/libraries/${id}`, { method: 'DELETE' });
       if (res.ok) {
         setLibraries(prev => prev.filter(l => l.id !== id));
-        setVideos(prev => prev.filter(v => v.libraryId !== id));
       }
     } catch (err) {
       console.error('Erreur lors de la suppression de la library', err);
@@ -153,39 +151,27 @@ export function useAppState() {
   const scanLibrary = useCallback(async (id: string) => {
     try {
       await fetch(`/api/libraries/${id}/scan`, { method: 'POST' });
-      // Optionnel : Recharger les données après 3 secondes pour afficher les nouvelles vidéos trouvées
-      setTimeout(() => {
-        fetchData();
-      }, 3000);
     } catch (err) {
       console.error('Erreur lors de l\'envoi de la commande de scan', err);
     }
-  }, [fetchData]);
+  },[]);
 
-  // --- ACTIONS VIDEOS (Restent locales temporairement) ---
+  // --- ACTIONS VIDEOS (En attente des vraies routes backend) ---
   const setVideoBypass = useCallback((videoIds: string[], bypass: boolean, reason?: string) => {
-    setVideos(prev => prev.map(v => {
-      if (!videoIds.includes(v.id)) return v;
-      return {
-        ...v,
-        status: bypass ? 'bypassed' : 'pending',
-        needsCompression: !bypass,
-        bypassReason: bypass ? reason : undefined,
-        updatedAt: new Date(),
-      };
-    }));
+    // TODO: Call API endpoint POST /api/videos/bypass
+    console.log(`Bypass ${bypass} requested for videos:`, videoIds, `Reason: ${reason}`);
   },[]);
 
   const compressVideo = useCallback((videoId: string) => {
-    setVideos(prev => prev.map(v => 
-      v.id === videoId ? { ...v, status: 'compressing', updatedAt: new Date() } : v
-    ));
+    // TODO: Call API endpoint POST /api/videos/compress
+    console.log(`Compression requested for video:`, videoId);
   },[]);
 
   // --- GETTERS ---
-  const getVideosByLibrary = useCallback((libraryId: string) => {
-    return videos.filter(v => v.libraryId === libraryId);
-  }, [videos]);
+  // Remplacé par une fonction qui renvoie un tableau vide pour ne pas casser le composant parent
+  const getVideosByLibrary = useCallback((_libraryId: string) => {
+    return[];
+  },[]);
 
   const getProfileById = useCallback((id: string) => {
     return profiles.find(p => p.id === id);

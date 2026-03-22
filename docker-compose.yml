@@ -1,6 +1,6 @@
 services:
-  pef-app:
-    container_name: pef-app
+  peh-app:
+    container_name: peh-app
     build:
       context: .
     restart: unless-stopped
@@ -8,28 +8,26 @@ services:
       - "3000:3000"
     environment:
       # Absolute path to prevent SQLite directory resolution errors
-      - DATABASE_URL=file:/app/data/pef.db
-      - REDIS_HOST=pef-redis
+      - DATABASE_URL=file:/app/data/peh.db
+      - REDIS_HOST=peh-redis
       - REDIS_PORT=6379
-      - NODE_ENV=production
+      - NODE_ENV=development
       - POUILLE_CONTAINER_NAME=Pouille-encoder
     volumes:
-      # Matches the absolute path declared in DATABASE_URL
-      - ./data:/app/data
+      # Persist database and app data in ./data/app
+      - ./data/app:/app/data
       - /var/run/docker.sock:/var/run/docker.sock
       # ⬇️ REMPLACE CECI par tes vrais dossiers vidéos ⬇️
       - /volume1/video:/video 
     depends_on:
-      - pef-redis
-    # Anticipation: Ensure database tables are created before starting the server
+      - peh-redis
+    # Ensure database tables are created before starting the server
     command: sh -c "npx prisma db push && node dist/index.js"
 
-  pef-redis:
-    container_name: pef-redis
+  peh-redis:
+    container_name: peh-redis
     image: redis:alpine
     restart: unless-stopped
     volumes:
-      - pef_redis_data:/data
-
-volumes:
-  pef_redis_data:
+      # Persist redis data in ./data/redis
+      - ./data/redis:/data

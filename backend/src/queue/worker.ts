@@ -122,7 +122,14 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
                 }
                 if (probeData.format) {
                     videoData.duration = probeData.format.duration ? parseFloat(probeData.format.duration) : null;
-                    videoData.bitrate = probeData.format.bit_rate ? parseInt(probeData.format.bit_rate) : null;
+                    
+                    // SAFE BITRATE EXTRACTION
+                    if (probeData.format.bit_rate && probeData.format.bit_rate !== 'N/A') {
+                        const cleanBitrate = String(probeData.format.bit_rate).split('.')[0];
+                        if (!isNaN(Number(cleanBitrate))) {
+                            videoData.bitrate = BigInt(cleanBitrate);
+                        }
+                    }
                 }
             } catch (err) {
                 console.warn(`[Worker] Failed to run ffprobe for ${filePath}`);
@@ -131,17 +138,13 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
             // 4. Pouille Encoder Stats (Compression status)
             try {
                 const pouilleContainer = process.env.POUILLE_CONTAINER_NAME || 'Pouille-encoder';
-                // We execute `stats` command via docker exec. This requires docker to be installed in the container and the socket mounted.
                 const { stdout } = await execAsync(`docker exec ${pouilleContainer} stats "${filePath}"`);
                 
                 if (stdout.includes('Nb. Encode:   1')) {
-                    // File has been compressed! The current file size is the compressed size.
                     videoData.compressedSizeBytes = BigInt(stats.size);
-                    // The original size is lost unless we parse the "From: XX GBi" string, 
-                    // but for now, we mark it as encoded by setting compressedSizeBytes.
                 }
             } catch (err) {
-                // Container might be unreachable or file not processed. Normal behavior.
+                // Normal behavior if file not processed
             }
 
             // Save to Database
@@ -157,7 +160,7 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
         throw error;
     }
 }, {
-    connection: { host: 'pef-redis', port: 6379 }
+    connection: { host: 'peh-redis', port: 6379 }
 });
 
 scanWorker.on('failed', (job, err) => {

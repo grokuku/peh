@@ -36,7 +36,6 @@ interface LibrariesProps {
 export function Libraries({ 
   libraries, 
   profiles, 
-  videos,
   onAdd, 
   onUpdate, 
   onDelete, 
@@ -103,19 +102,17 @@ export function Libraries({
     onScan(id);
   };
 
-  const formatSize = (mb: number) => {
-    if (mb === 0) return '0 MB';
-    if (mb >= 1024 * 1024) return `${(mb / (1024 * 1024)).toFixed(2)} TB`;
-    if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
-    return `${mb} MB`;
+  const formatSize = (bytes: number) => {
+    if (!bytes || bytes === 0) return '0 B';
+    const k = 1024;
+    const sizes =['B', 'KB', 'MB', 'GB', 'TB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
   };
 
-  const getLibraryStats = (libraryId: string) => {
-    const libVideos = videos.filter(v => v.libraryId === libraryId);
-    const pending = libVideos.filter(v => v.status === 'pending' && v.needsCompression).length;
-    const compressed = libVideos.filter(v => v.status === 'compressed').length;
-    const bypassed = libVideos.filter(v => v.status === 'bypassed').length;
-    return { total: libVideos.length, pending, compressed, bypassed };
+  const getLibraryStats = (library: Library) => {
+    // TODO: Mettre à jour avec les vraies sous-catégories quand l'API sera prête
+    return { total: library.videoCount || 0, pending: 0, compressed: 0, bypassed: 0 };
   };
 
   return (
@@ -137,7 +134,7 @@ export function Libraries({
       {/* Libraries Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
         {libraries.map((library) => {
-          const stats = getLibraryStats(library.id);
+          const stats = getLibraryStats(library);
           return (
             <Card 
               key={library.id} 
@@ -198,16 +195,16 @@ export function Libraries({
                     <div className="text-lg font-bold text-white">{stats.total}</div>
                     <div className="text-xs text-slate-500">Total</div>
                   </div>
-                  <div className="bg-slate-800/50 rounded-lg p-2 text-center">
-                    <div className="text-lg font-bold text-amber-400">{stats.pending}</div>
-                    <div className="text-xs text-slate-500">En attente</div>
+                  <div className="bg-slate-800/50 rounded-lg p-2 text-center opacity-50">
+                    <div className="text-lg font-bold text-amber-400">-</div>
+                    <div className="text-xs text-slate-500">Attente</div>
                   </div>
-                  <div className="bg-slate-800/50 rounded-lg p-2 text-center">
-                    <div className="text-lg font-bold text-green-400">{stats.compressed}</div>
+                  <div className="bg-slate-800/50 rounded-lg p-2 text-center opacity-50">
+                    <div className="text-lg font-bold text-green-400">-</div>
                     <div className="text-xs text-slate-500">Compressés</div>
                   </div>
-                  <div className="bg-slate-800/50 rounded-lg p-2 text-center">
-                    <div className="text-lg font-bold text-slate-400">{stats.bypassed}</div>
+                  <div className="bg-slate-800/50 rounded-lg p-2 text-center opacity-50">
+                    <div className="text-lg font-bold text-slate-400">-</div>
                     <div className="text-xs text-slate-500">Bypassés</div>
                   </div>
                 </div>

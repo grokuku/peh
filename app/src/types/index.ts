@@ -32,7 +32,7 @@ export interface Library {
   scanInterval?: number; // en minutes
   lastScan?: Date;
   videoCount: number;
-  totalSize: number; // en MB
+  totalSize: number; // en bytes (modifié)
   createdAt: Date;
   updatedAt: Date;
 }
