@@ -1,14 +1,20 @@
 import { Worker, Job } from 'bullmq';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../config/prisma';
 import fs from 'fs/promises';
 import { constants } from 'fs';
 import path from 'path';
-import { exec } from 'child_process';
+import { exec, execFile } from 'child_process';
 import { promisify } from 'util';
 import { XMLParser } from 'fast-xml-parser';
+import { matchLibraryVideos } from '../services/matcher';
 
 const execAsync = promisify(exec);
-const prisma = new PrismaClient();
+const execFileAsync = promisify(execFile);
+
+// Shell-escape a string for safe interpolation into bash commands
+function shellEscape(str: string): string {
+    return str.replace(/'/g, "'\\''");
+}
 const xmlParser = new XMLParser();
 
 const SUPPORTED_EXTENSIONS =['.mkv', '.mp4', '.mov', '.avi', '.m2ts'];
@@ -111,7 +117,12 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
 
             // 3. FFprobe (Technical details)
             try {
-                const { stdout } = await execAsync(`ffprobe -v error -select_streams v:0 -show_entries stream=width,height,codec_name -show_entries format=duration,bit_rate -of json "${filePath}"`);
+                const { stdout } = await execFileAsync('ffprobe', [
+                    '-v', 'error', '-select_streams', 'v:0',
+                    '-show_entries', 'stream=width,height,codec_name',
+                    '-show_entries', 'format=duration,bit_rate',
+                    '-of', 'json', filePath
+                ]);
                 const probeData = JSON.parse(stdout);
                 
                 if (probeData.streams && probeData.streams.length > 0) {
@@ -138,7 +149,9 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
             // 4. Pouille Encoder Stats (Compression status)
             try {
                 const pouilleContainer = process.env.POUILLE_CONTAINER_NAME || 'Pouille-encoder';
-                const { stdout } = await execAsync(`docker exec ${pouilleContainer} stats "${filePath}"`);
+                const { stdout: rawStdout } = await execAsync(`docker exec -t -e TERM=xterm ${shellEscape(pouilleContainer)} stats '${shellEscape(filePath)}'`);
+                // Strip ANSI codes and carriage returns added by TTY allocation
+                const stdout = rawStdout.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\r/g, '');
                 
                 if (stdout.includes('Nb. Encode:   1')) {
                     videoData.compressedSizeBytes = BigInt(stats.size);
@@ -147,9 +160,25 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
                 // Normal behavior if file not processed
             }
 
-            // Save to Database
+        // Save to Database
             await prisma.video.create({ data: videoData });
             newCount++;
+        }
+
+        // Phase 3: Run waterfall matching on all UNTESTED/SHOULD_COMPRESS videos
+        console.log(`[Worker] Running matcher for library ${library.name}...`);
+        const matchResult = await matchLibraryVideos(library.id);
+        console.log(`[Worker] Matcher result: ${matchResult.matched} matched, ${matchResult.sizeOk} size_ok, ${matchResult.errors} errors`);
+
+        // Phase 4: Enqueue matched videos for encoding
+        if (matchResult.matched > 0) {
+            try {
+                const { enqueueVideosForEncoding } = require('../queue/engine');
+                const enqueued = await enqueueVideosForEncoding();
+                console.log(`[Worker] Enqueued ${enqueued} videos for encoding`);
+            } catch (err) {
+                console.error('[Worker] Error enqueueing videos:', err);
+            }
         }
 
         console.log(`[Worker] Scan complete for ${library.name}. Added ${newCount} new videos.`);
@@ -160,7 +189,7 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
         throw error;
     }
 }, {
-    connection: { host: 'peh-redis', port: 6379 }
+    connection: { host: process.env.REDIS_HOST || 'peh-redis', port: 6379 }
 });
 
 scanWorker.on('failed', (job, err) => {

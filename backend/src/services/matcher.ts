@@ -1,0 +1,281 @@
+import { prisma } from '../config/prisma';
+
+// Safe JSON parse for profileIds with fallback
+function parseProfileIds(raw: string): string[] {
+    try {
+        return JSON.parse(raw || '[]');
+    } catch {
+        console.warn('[Matcher] Invalid profileIds JSON:', raw);
+        return [];
+    }
+}
+
+
+/**
+ * Parse a bitrate bracket string (e.g. "10000:16000") into { min, max } kbps values.
+ * Format: "min:max" where either side can be omitted.
+ * Examples: ":16000" → { min: null, max: 16000 }, "5000:" → { min: 5000, max: null }
+ */
+function parseBitrateBracket(bracket?: string | null): { min: number | null; max: number | null } {
+    if (!bracket) return { min: null, max: null };
+    const parts = bracket.split(':');
+    return {
+        min: parts[0] ? parseInt(parts[0]) : null,
+        max: parts.length > 1 && parts[1] ? parseInt(parts[1]) : null,
+    };
+}
+
+/**
+ * Parse a tag filter string (e.g. "+hevc+4k,-hdr").
+ * Each group is comma-separated. Each group contains tags prefixed with + or -.
+ * Returns an array of groups, each group being an array of { require: bool, tag: string }.
+ */
+function parseTagFilter(tagFilter?: string | null): { require: boolean; tag: string }[][] {
+    if (!tagFilter) return [];
+    return tagFilter.split(',').map(group => {
+        const tags = group.split(/(?=[+-])/).filter(Boolean);
+        return tags.map(tag => ({
+            require: tag.startsWith('+'),
+            tag: tag.substring(1),
+        }));
+    });
+}
+
+/**
+ * Derive tags from video metadata to match against a profile's tagFilter.
+ * Tags include: codec, dynamic range, resolution tier, bit depth.
+ */
+function deriveVideoTags(video: {
+    videoCodec?: string | null;
+    width?: number | null;
+    height?: number | null;
+}): string[] {
+    const tags: string[] = [];
+    
+    // Codec tag (lowercase)
+    if (video.videoCodec) {
+        tags.push(video.videoCodec.toLowerCase());
+    }
+
+    // Resolution tier tags
+    const h = video.height || 0;
+    if (h >= 4320) tags.push('8k');
+    else if (h >= 2160) tags.push('4k');
+    else if (h >= 1440) tags.push('1440p');
+    else if (h >= 1080) tags.push('1080p');
+    else if (h >= 720) tags.push('720p');
+    else if (h >= 576) tags.push('576p');
+    else if (h >= 480) tags.push('480p');
+
+    return tags;
+}
+
+/**
+ * Check if a video matches a single tag filter group.
+ * A group matches if ALL required (+) tags are present and NO forbidden (-) tags are present.
+ */
+function matchesTagGroup(videoTags: string[], group: { require: boolean; tag: string }[]): boolean {
+    for (const constraint of group) {
+        const tagLower = constraint.tag.toLowerCase();
+        const hasTag = videoTags.some(vt => vt.toLowerCase() === tagLower);
+        if (constraint.require && !hasTag) return false; // required tag missing
+        if (!constraint.require && hasTag) return false;  // forbidden tag present
+    }
+    return true;
+}
+
+/**
+ * Check if a video matches a profile's tag filter.
+ * A video matches if it matches AT LEAST ONE group (OR between groups, AND within a group).
+ */
+function matchesTagFilter(videoTags: string[], tagFilter: string): boolean {
+    const groups = parseTagFilter(tagFilter);
+    if (groups.length === 0) return true; // no filter = matches everything
+    return groups.some(group => matchesTagGroup(videoTags, group));
+}
+
+/**
+ * Run the waterfall matching logic for all UNTESTED videos in a library.
+ * 
+ * For each video:
+ * 1. Fetch the library's ordered profile IDs
+ * 2. Test each profile in order (waterfall)
+ * 3. First matching profile wins → set SHOULD_COMPRESS + matchedProfileId
+ * 4. No profile matches → set SIZE_OK
+ * 
+ * Also processes SHOULD_COMPRESS videos whose library profiles have changed,
+ * re-evaluating them from scratch.
+ * 
+ * Returns a summary of changes.
+ */
+export async function matchLibraryVideos(libraryId: string): Promise<{
+    matched: number;
+    sizeOk: number;
+    errors: number;
+}> {
+    console.log(`[Matcher] Running waterfall matching for library ${libraryId}`);
+
+    // Fetch the library with its profile IDs
+    const library = await prisma.library.findUnique({ where: { id: libraryId } });
+    if (!library) {
+        throw new Error(`Library ${libraryId} not found`);
+    }
+
+    const profileIds = parseProfileIds(library.profileIds);
+    
+    // Fetch the profiles in order
+    const profiles = profileIds.length > 0
+        ? await prisma.compressionProfile.findMany({
+            where: { id: { in: profileIds } },
+            orderBy: { createdAt: 'asc' },
+        })
+        : [];
+
+    // Build profile order map (position in the waterfall)
+    const profileOrder = new Map<string, number>();
+    profileIds.forEach((id, index) => profileOrder.set(id, index));
+
+    // Sort profiles by their position in the library's profileIds array
+    profiles.sort((a, b) => (profileOrder.get(a.id) ?? Infinity) - (profileOrder.get(b.id) ?? Infinity));
+
+    // Find videos that need matching: UNTESTED + SHOULD_COMPRESS (re-evaluate)
+    const videos = await prisma.video.findMany({
+        where: {
+            libraryId,
+            status: { in: ['UNTESTED', 'SHOULD_COMPRESS'] },
+        },
+    });
+
+    let matched = 0;
+    let sizeOk = 0;
+    let errors = 0;
+
+    for (const video of videos) {
+        try {
+            const result = matchVideoAgainstProfiles(video, profiles);
+            
+            if (result.matched) {
+                await prisma.video.update({
+                    where: { id: video.id },
+                    data: {
+                        status: 'SHOULD_COMPRESS',
+                        matchedProfileId: result.profileId,
+                    },
+                });
+                matched++;
+            } else {
+                await prisma.video.update({
+                    where: { id: video.id },
+                    data: {
+                        status: 'SIZE_OK',
+                        matchedProfileId: null,
+                    },
+                });
+                sizeOk++;
+            }
+        } catch (err) {
+            console.error(`[Matcher] Error matching video ${video.id}:`, err);
+            await prisma.video.update({
+                where: { id: video.id },
+                data: { status: 'ERROR' },
+            });
+            errors++;
+        }
+    }
+
+    console.log(`[Matcher] Library ${libraryId}: ${matched} matched, ${sizeOk} size_ok, ${errors} errors`);
+    return { matched, sizeOk, errors };
+}
+
+/**
+ * Match a single video against an ordered list of profiles (waterfall).
+ * Returns the first matching profile, or null if none match.
+ */
+export function matchVideoAgainstProfiles(
+    video: {
+        duration?: number | null;
+        width?: number | null;
+        height?: number | null;
+        originalSizeBytes: bigint;
+        bitrate?: bigint | null;
+        videoCodec?: string | null;
+    },
+    profiles: {
+        id: string;
+        minDuration?: number | null;
+        maxDuration?: number | null;
+        minResolution?: number | null;
+        maxResolution?: number | null;
+        minSize?: number | null;
+        maxSize?: number | null;
+        brBracket?: string | null;
+        tagFilter?: string | null;
+        forceEncode: boolean;
+    }[],
+): { matched: boolean; profileId: string | null } {
+    // No profiles assigned → everything is SIZE_OK
+    if (profiles.length === 0) {
+        return { matched: false, profileId: null };
+    }
+
+    const videoSizeMb = Number(video.originalSizeBytes) / (1024 * 1024);
+    const videoBitrateKbps = video.bitrate ? Number(video.bitrate) / 1000 : null;
+    const videoHeight = video.height || (video.width ? Math.round(video.width * 9 / 16) : null);
+    const videoTags = deriveVideoTags(video);
+
+    for (const profile of profiles) {
+        let matches = true;
+
+        // Duration filter
+        if (profile.minDuration != null && video.duration != null && video.duration < profile.minDuration) {
+            matches = false;
+        }
+        if (matches && profile.maxDuration != null && video.duration != null && video.duration >= profile.maxDuration) {
+            matches = false;
+        }
+
+        // Resolution filter
+        if (matches && profile.minResolution != null && videoHeight != null && videoHeight < profile.minResolution) {
+            matches = false;
+        }
+        if (matches && profile.maxResolution != null && videoHeight != null && videoHeight >= profile.maxResolution) {
+            matches = false;
+        }
+
+        // Size filter (MB)
+        if (matches && profile.minSize != null && videoSizeMb < profile.minSize) {
+            matches = false;
+        }
+        if (matches && profile.maxSize != null && videoSizeMb >= profile.maxSize) {
+            matches = false;
+        }
+
+        // Bitrate bracket filter
+        if (matches && profile.brBracket) {
+            const bracket = parseBitrateBracket(profile.brBracket);
+            if (matches && bracket.min != null && (videoBitrateKbps == null || videoBitrateKbps < bracket.min)) {
+                matches = false;
+            }
+            if (matches && bracket.max != null && (videoBitrateKbps != null && videoBitrateKbps >= bracket.max)) {
+                matches = false;
+            }
+        }
+
+        // Tag filter
+        if (matches && profile.tagFilter) {
+            matches = matchesTagFilter(videoTags, profile.tagFilter);
+        }
+
+        // Force encode matches everything (no criteria filtering)
+        if (profile.forceEncode) {
+            matches = true;
+        }
+
+        if (matches) {
+            return { matched: true, profileId: profile.id };
+        }
+    }
+
+    // No profile matched
+    return { matched: false, profileId: null };
+}

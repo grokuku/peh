@@ -1,13 +1,16 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { AlertCircle, X } from 'lucide-react';
 import { Layout } from '@/components/Layout';
 import { Dashboard } from '@/components/pages/Dashboard';
 import { Profiles } from '@/components/pages/Profiles';
 import { Libraries } from '@/components/pages/Libraries';
 import { LibraryDetail } from '@/components/pages/LibraryDetail';
+import { SettingsPage } from '@/components/pages/Settings';
+import { EncodingMonitor } from '@/components/pages/EncodingMonitor';
 import { useAppState } from '@/hooks/useAppState';
 import './App.css';
 
-type Page = 'dashboard' | 'profiles' | 'libraries' | 'library-detail';
+export type Page = 'dashboard' | 'profiles' | 'libraries' | 'library-detail' | 'settings' | 'encoding';
 
 function App() {
   const [currentPage, setCurrentPage] = useState<Page>('dashboard');
@@ -16,7 +19,11 @@ function App() {
   const {
     profiles,
     libraries,
-    videos,
+    globalStats,
+    libraryStats,
+    settings,
+    error,
+    clearError,
     addProfile,
     updateProfile,
     deleteProfile,
@@ -24,10 +31,11 @@ function App() {
     updateLibrary,
     deleteLibrary,
     scanLibrary,
-    setVideoBypass,
-    compressVideo,
-    getVideosByLibrary,
+    setVideoOverride,
+    setVideoOverrideBulk,
+    enqueueEncoding,
     getLibraryById,
+    updateSettings,
   } = useAppState();
 
   const handleSelectLibrary = (libraryId: string) => {
@@ -40,14 +48,22 @@ function App() {
     setCurrentPage('libraries');
   };
 
+  // Redirect to libraries if selected library no longer exists (safe side-effect)
+  useEffect(() => {
+    if (currentPage === 'library-detail' && selectedLibraryId && !getLibraryById(selectedLibraryId)) {
+      setCurrentPage('libraries');
+      setSelectedLibraryId(null);
+    }
+  }, [currentPage, selectedLibraryId, getLibraryById]);
+
   const renderPage = () => {
     switch (currentPage) {
       case 'dashboard':
         return (
           <Dashboard 
-            videos={videos} 
             libraries={libraries} 
-            profiles={profiles}
+            globalStats={globalStats}
+            onEnqueue={enqueueEncoding}
             onPageChange={setCurrentPage}
           />
         );
@@ -62,12 +78,23 @@ function App() {
           />
         );
       
+      case 'settings':
+        return (
+          <SettingsPage
+            settings={settings}
+            onUpdate={updateSettings}
+          />
+        );
+      
+      case 'encoding':
+        return <EncodingMonitor />;
+      
       case 'libraries':
         return (
           <Libraries
             libraries={libraries}
             profiles={profiles}
-            videos={videos}
+            libraryStats={libraryStats}
             onAdd={addLibrary}
             onUpdate={updateLibrary}
             onDelete={deleteLibrary}
@@ -76,33 +103,40 @@ function App() {
           />
         );
       
-      case 'library-detail':
+      case 'library-detail': {
         const library = selectedLibraryId ? getLibraryById(selectedLibraryId) : null;
-        const libraryVideos = selectedLibraryId ? getVideosByLibrary(selectedLibraryId) : [];
-        
-        if (!library) {
-          setCurrentPage('libraries');
-          return null;
-        }
+        if (!library) return null;
         
         return (
           <LibraryDetail
             library={library}
-            videos={libraryVideos}
             profiles={profiles}
             onBack={handleBackFromLibrary}
-            onSetBypass={setVideoBypass}
-            onCompress={compressVideo}
+            onSetOverride={setVideoOverride}
+            onSetOverrideBulk={setVideoOverrideBulk}
           />
         );
+      }
       
       default:
-        return <Dashboard videos={videos} libraries={libraries} profiles={profiles} onPageChange={setCurrentPage} />;
+        return <Dashboard libraries={libraries} globalStats={globalStats} onEnqueue={enqueueEncoding} onPageChange={setCurrentPage} />;
     }
   };
 
   return (
     <Layout currentPage={currentPage} onPageChange={setCurrentPage}>
+      {error && (
+        <div className="fixed top-4 right-4 z-50 flex items-center gap-2 bg-red-500/10 border border-red-500/20 text-red-400 px-4 py-3 rounded-lg shadow-lg max-w-md">
+          <AlertCircle className="w-5 h-5 shrink-0" />
+          <span className="text-sm">{error}</span>
+          <button
+            onClick={clearError}
+            className="ml-2 text-red-400 hover:text-red-300"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       {renderPage()}
     </Layout>
   );

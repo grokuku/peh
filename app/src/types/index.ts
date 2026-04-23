@@ -1,25 +1,50 @@
-// Types pour la vidéothèque et la compression
+// Types for the video library and compression system
 
 export interface CompressionProfile {
   id: string;
   name: string;
-  description: string;
-  // Critères
-  minDuration?: number; // en secondes
-  maxDuration?: number; // en secondes
-  minResolution?: number; // en pixels (hauteur)
-  maxResolution?: number; // en pixels (hauteur)
-  minSize?: number; // en MB
-  maxSize?: number; // en MB
-  // Paramètres de compression
-  targetResolution?: number; // hauteur cible (ex: 1080, 720)
-  targetBitrate?: number; // en kbps
-  targetCodec: 'h264' | 'h265' | 'vp9' | 'av1';
-  crf?: number; // Constant Rate Factor (qualité)
-  preset?: 'ultrafast' | 'superfast' | 'veryfast' | 'faster' | 'fast' | 'medium' | 'slow' | 'slower' | 'veryslow';
-  audioBitrate?: number; // en kbps
-  createdAt: Date;
-  updatedAt: Date;
+  description?: string;
+  type: string;
+
+  // Matching criteria
+  minDuration?: number; // in seconds
+  maxDuration?: number; // in seconds
+  minResolution?: number; // in pixels (height)
+  maxResolution?: number; // in pixels (height)
+  minSize?: number; // in MB
+  maxSize?: number; // in MB
+
+  // Encoder settings (Pouille Encoder CLI flags)
+  encoder?: string;
+  container?: string;
+  videoCQ?: number;
+  videoMaxRate?: number;
+  noCrop: boolean;
+
+  defaultLanguage?: string;
+  unknownLanguage?: string;
+  originalLanguage?: string;
+  audioFilter?: string;
+  textFilter?: string;
+  cleanForceFlag: boolean;
+  noStreamsRename: boolean;
+
+  // Filtering
+  brBracket?: string;
+  tagFilter?: string;
+  maxGrowthRatio?: number;
+  noFilterRemux: boolean;
+  noGrowthRemux: boolean;
+
+  // Processing
+  threads?: number;
+  noBackup: boolean;
+  backupDir?: string;
+  tmpDir?: string;
+  forceEncode: boolean;
+
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface Library {
@@ -27,42 +52,51 @@ export interface Library {
   name: string;
   path: string;
   description?: string;
-  profileIds: string[]; // Profils assignés à cette library
+  profileIds: string[]; // Profiles assigned to this library
   autoScan: boolean;
-  scanInterval?: number; // en minutes
+  scanInterval?: number; // in minutes
   lastScan?: Date;
   videoCount: number;
-  totalSize: number; // en bytes (modifié)
+  totalSize: number | string; // in bytes (BigInt from API as string)
   createdAt: Date;
   updatedAt: Date;
 }
 
-export type VideoStatus = 'pending' | 'compressed' | 'bypassed' | 'compressing' | 'error';
+// Video status must match backend Prisma schema values exactly
+export type VideoStatus = 'UNTESTED' | 'SIZE_OK' | 'SHOULD_COMPRESS' | 'COMPRESSING' | 'BYPASSED' | 'FORCE_COMPRESS' | 'ERROR';
 
 export interface Video {
   id: string;
   libraryId: string;
   filename: string;
-  path: string;
-  size: number; // en bytes
-  duration: number; // en secondes
-  width: number;
-  height: number;
-  bitrate: number; // en bps
-  codec: string;
-  fps: number;
-  // Statut
+  absolutePath: string;
+  
+  // Sizes (BigInt fields arrive as strings from the API)
+  originalSizeBytes: string;
+  compressedSizeBytes: string | null;
+  lastModified: string;
+  
+  // Technical metadata (ffprobe)
+  duration: number | null;
+  width: number | null;
+  height: number | null;
+  bitrate: string | null;
+  videoCodec: string | null;
+  audioCodecs: string | null;
+  
+  // Series/NFO metadata
+  seriesTitle: string | null;
+  season: number | null;
+  episode: number | null;
+  
+  // Status
   status: VideoStatus;
-  needsCompression: boolean;
-  matchedProfileId?: string;
-  bypassReason?: string;
-  // Historique
-  originalSize: number;
-  compressedSize?: number;
-  compressionDate?: Date;
-  compressionLog?: string;
-  createdAt: Date;
-  updatedAt: Date;
+  matchedProfileId: string | null;
+  lastEncodeOutput: string | null;
+  encodeError: string | null;
+  
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface CompressionJob {
@@ -74,6 +108,44 @@ export interface CompressionJob {
   startedAt?: Date;
   completedAt?: Date;
   errorMessage?: string;
+}
+
+export interface GlobalStats {
+  total: number;
+  UNTESTED: number;
+  SIZE_OK: number;
+  SHOULD_COMPRESS: number;
+  COMPRESSING: number;
+  BYPASSED: number;
+  FORCE_COMPRESS: number;
+  ERROR: number;
+  totalOriginalSize: number;
+  totalCompressedSize: number;
+  totalSpaceSaved: number;
+}
+
+export interface LibraryStats {
+  total: number;
+  UNTESTED: number;
+  SIZE_OK: number;
+  SHOULD_COMPRESS: number;
+  COMPRESSING: number;
+  BYPASSED: number;
+  FORCE_COMPRESS: number;
+  ERROR: number;
+}
+
+export interface ScheduleWindow {
+  enabled: boolean;
+  startTime: string; // HH:MM format
+  endTime: string;   // HH:MM format
+}
+
+export interface GlobalSettings {
+  id: string;
+  maxConcurrentJobs: number;
+  maxJobsPerHour: number;
+  scheduleWindow: ScheduleWindow;
 }
 
 export interface AppState {

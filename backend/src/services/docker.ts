@@ -1,0 +1,238 @@
+import { exec, execFile } from 'child_process';
+import { promisify } from 'util';
+import fs from 'fs/promises';
+import { prisma } from '../config/prisma';
+
+const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
+
+// Shell-escape a string for safe interpolation into bash commands
+function shellEscape(str: string): string {
+    return str.replace(/'/g, "'\\''");
+}
+
+// Container name for Pouille Encoder (configurable via env)
+const POUILLE_CONTAINER = process.env.POUILLE_CONTAINER_NAME || 'Pouille-encoder';
+
+/**
+ * Generate Pouille Encoder encode arguments from a CompressionProfile.
+ * Returns an array of arguments (no shell interpolation = injection-safe).
+ */
+export function buildEncodeArgs(videoPath: string, profile: {
+    type?: string;
+    encoder?: string | null;
+    container?: string | null;
+    videoCQ?: number | null;
+    videoMaxRate?: number | null;
+    noCrop?: boolean;
+    defaultLanguage?: string | null;
+    unknownLanguage?: string | null;
+    originalLanguage?: string | null;
+    audioFilter?: string | null;
+    textFilter?: string | null;
+    cleanForceFlag?: boolean;
+    noStreamsRename?: boolean;
+    brBracket?: string | null;
+    tagFilter?: string | null;
+    maxGrowthRatio?: number | null;
+    noFilterRemux?: boolean;
+    noGrowthRemux?: boolean;
+    threads?: number | null;
+    noBackup?: boolean;
+    backupDir?: string | null;
+    tmpDir?: string | null;
+    forceEncode?: boolean;
+}): string[] {
+    const args: string[] = [];
+
+    // Mode
+    const mode = profile.type === 'REMUX' ? 'remux' : 'encode';
+    args.push(mode);
+
+    // Encoder
+    if (profile.encoder) args.push('--encoder', profile.encoder);
+
+    // Container
+    if (profile.container) args.push('--container', profile.container);
+
+    // Video quality
+    if (profile.videoCQ != null) args.push('--cq', String(profile.videoCQ));
+    if (profile.videoMaxRate) args.push('--max-bitrate', String(profile.videoMaxRate));
+    if (profile.noCrop) args.push('--no-crop');
+
+    // Language settings
+    if (profile.defaultLanguage) args.push('-d', profile.defaultLanguage);
+    if (profile.unknownLanguage) args.push('-u', profile.unknownLanguage);
+    if (profile.originalLanguage) args.push('-o', profile.originalLanguage);
+    if (profile.audioFilter) args.push('--audio-filter', profile.audioFilter);
+    if (profile.textFilter) args.push('--text-filter', profile.textFilter);
+
+    // Stream processing
+    if (profile.cleanForceFlag) args.push('--clean-force-flag');
+    if (profile.noStreamsRename) args.push('--no-streams-rename');
+
+    // Filtering
+    if (profile.brBracket) args.push('--br-bracket', profile.brBracket);
+    if (profile.tagFilter) args.push('--tag-filter', profile.tagFilter);
+    if (profile.maxGrowthRatio != null) args.push('--max-growth-ratio', String(profile.maxGrowthRatio));
+    if (profile.noFilterRemux) args.push('--no-filter-remux');
+    if (profile.noGrowthRemux) args.push('--no-growth-remux');
+
+    // System
+    if (profile.threads != null) args.push('--threads', String(profile.threads));
+    if (profile.noBackup) args.push('--no-backup');
+    if (profile.backupDir) args.push('--backup-dir', profile.backupDir);
+    if (profile.tmpDir) args.push('--tmp', profile.tmpDir);
+    if (profile.forceEncode) args.push('--force-encode');
+
+    // Video path as final argument
+    args.push(videoPath);
+
+    return args;
+}
+
+/**
+ * Pre-flight check: verify file hasn't changed since it was scanned.
+ * Returns the current file size if valid, or throws if the file changed/disappeared.
+ */
+async function preFlightCheck(videoId: string): Promise<{ currentSize: bigint; video: any }> {
+    const video = await prisma.video.findUnique({ where: { id: videoId } });
+    if (!video) throw new Error(`Video ${videoId} not found`);
+
+    try {
+        const stat = await fs.stat(video.absolutePath);
+        const currentSize = BigInt(stat.size);
+        
+        if (currentSize !== video.originalSizeBytes) {
+            // File has been modified since scan — reset to UNTESTED
+            await prisma.video.update({
+                where: { id: videoId },
+                data: { status: 'UNTESTED', originalSizeBytes: currentSize },
+            });
+            throw new Error(`File size changed for ${video.absolutePath}. Resetting to UNTESTED.`);
+        }
+
+        return { currentSize, video };
+    } catch (err: any) {
+        if (err.code === 'ENOENT') {
+            // File no longer exists
+            await prisma.video.update({
+                where: { id: videoId },
+                data: { status: 'ERROR' },
+            });
+            throw new Error(`File not found: ${video.absolutePath}`);
+        }
+        throw err;
+    }
+}
+
+/**
+ * Execute the encoding job for a video.
+ * 1. Pre-flight check (file hasn't changed)
+ * 2. Load the matched profile
+ * 3. Build the Pouille Encoder command
+ * 4. Execute via docker exec using execFile (injection-safe)
+ * 5. On success: update compressed size, set SIZE_OK
+ * 6. On failure: set ERROR
+ */
+export async function executeEncodeJob(videoId: string): Promise<void> {
+    // Step 1: Pre-flight check
+    const { video } = await preFlightCheck(videoId);
+
+    // Step 2: Load the matched profile
+    if (!video.matchedProfileId) {
+        throw new Error(`Video ${videoId} has no matched profile`);
+    }
+
+    const profile = await prisma.compressionProfile.findUnique({
+        where: { id: video.matchedProfileId },
+    });
+    if (!profile) {
+        throw new Error(`Profile ${video.matchedProfileId} not found`);
+    }
+
+    // Step 3: Set status to COMPRESSING
+    await prisma.video.update({
+        where: { id: videoId },
+        data: { status: 'COMPRESSING' },
+    });
+
+    // Step 4: Build and execute the command using execFile (injection-safe)
+    const encodeArgs = buildEncodeArgs(video.absolutePath, profile);
+    // -t allocates pseudo-TTY for tput/stty
+    // TERM=xterm provides full terminal capabilities (civis, cnorm, etc.)
+    const dockerArgs = ['exec', '-t', '-e', 'TERM=xterm', POUILLE_CONTAINER, ...encodeArgs];
+
+    console.log(`[Encoder] Running: docker ${dockerArgs.join(' ')}`);
+
+    try {
+        const { stdout: rawStdout, stderr: rawStderr } = await execFileAsync('docker', dockerArgs, { timeout: 24 * 60 * 60 * 1000 });
+        // Strip ANSI codes and carriage returns added by TTY allocation
+        const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\r/g, '');
+        const stdout = stripAnsi(rawStdout);
+        const stderr = stripAnsi(rawStderr);
+        
+        console.log(`[Encoder] Completed for ${video.filename}`);
+        // Log full Pouille Encoder output for diagnostics
+        if (stdout) console.log(`[Encoder] stdout:\n${stdout.substring(0, 5000)}`);
+        if (stderr) console.log(`[Encoder] stderr:\n${stderr.substring(0, 2000)}`);
+
+        // Step 5: Check new file size
+        const newStat = await fs.stat(video.absolutePath);
+        const newSize = BigInt(newStat.size);
+        const originalSize = video.originalSizeBytes;
+        const ratio = originalSize > 0n ? Number((newSize * 100n) / originalSize) / 100 : 0;
+        const savedBytes = originalSize > newSize ? originalSize - newSize : 0n;
+        console.log(`[Encoder] Video ${video.filename}: ${originalSize.toString()} -> ${newSize.toString()} bytes (ratio: ${ratio}x, saved: ${savedBytes.toString()} bytes)`);
+
+        await prisma.video.update({
+            where: { id: videoId },
+            data: {
+                status: 'SIZE_OK',
+                compressedSizeBytes: newSize,
+                lastEncodeOutput: stdout.substring(0, 10000),
+                encodeError: null, // Clear previous errors on success
+            },
+        });
+
+    } catch (err: any) {
+        console.error(`[Encoder] Failed for ${video.filename}:`, err.message);
+        
+        // Mark as ERROR
+        await prisma.video.update({
+            where: { id: videoId },
+            data: {
+                status: 'ERROR',
+                encodeError: err.message?.substring(0, 5000) || 'Unknown error',
+            },
+        });
+
+        throw err;
+    }
+}
+
+/**
+ * Get queue status (pending and active jobs count).
+ */
+export async function getQueueStatus(): Promise<{
+    waiting: number;
+    active: number;
+    completed: number;
+    failed: number;
+}> {
+    // Import dynamically to avoid circular dependency with engine
+    const { Queue } = await import('bullmq');
+    const encodeQueue = new Queue('encode', {
+        connection: { host: process.env.REDIS_HOST || 'peh-redis', port: 6379 },
+    });
+
+    const [waiting, active, completed, failed] = await Promise.all([
+        encodeQueue.getWaitingCount(),
+        encodeQueue.getActiveCount(),
+        encodeQueue.getCompletedCount(),
+        encodeQueue.getFailedCount(),
+    ]);
+
+    await encodeQueue.close();
+    return { waiting, active, completed, failed };
+}

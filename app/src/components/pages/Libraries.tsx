@@ -20,15 +20,16 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Switch } from '@/components/ui/switch';
 import { Checkbox } from '@/components/ui/checkbox';
 import { FileBrowser } from '@/components/FileBrowser';
-import type { Library, CompressionProfile, Video } from '@/types';
+import { formatSize } from '@/lib/utils';
+import type { Library, CompressionProfile, LibraryStats } from '@/types';
 
 interface LibrariesProps {
   libraries: Library[];
   profiles: CompressionProfile[];
-  videos: Video[];
-  onAdd: (library: Omit<Library, 'id' | 'videoCount' | 'totalSize' | 'createdAt' | 'updatedAt'>) => void;
-  onUpdate: (id: string, updates: Partial<Library>) => void;
-  onDelete: (id: string) => void;
+  libraryStats: Record<string, LibraryStats>;
+  onAdd: (library: Omit<Library, 'id' | 'videoCount' | 'totalSize' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  onUpdate: (id: string, updates: Partial<Library>) => Promise<void>;
+  onDelete: (id: string) => Promise<void>;
   onScan: (id: string) => void;
   onSelectLibrary: (id: string) => void;
 }
@@ -36,6 +37,7 @@ interface LibrariesProps {
 export function Libraries({ 
   libraries, 
   profiles, 
+  libraryStats,
   onAdd, 
   onUpdate, 
   onDelete, 
@@ -44,12 +46,14 @@ export function Libraries({
 }: LibrariesProps) {
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isFileBrowserOpen, setIsFileBrowserOpen] = useState(false);
-  const[editingLibrary, setEditingLibrary] = useState<Library | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [editingLibrary, setEditingLibrary] = useState<Library | null>(null);
   const [formData, setFormData] = useState({
     name: '',
     path: '',
     description: '',
-    profileIds:[] as string[],
+    profileIds: [] as string[],
     autoScan: false,
     scanInterval: 60,
   });
@@ -60,7 +64,7 @@ export function Libraries({
       name: '',
       path: '',
       description: '',
-      profileIds:[],
+      profileIds: [],
       autoScan: false,
       scanInterval: 60,
     });
@@ -81,18 +85,28 @@ export function Libraries({
     setIsDialogOpen(true);
   };
 
-  const handleSave = () => {
-    if (editingLibrary) {
-      onUpdate(editingLibrary.id, formData);
-    } else {
-      onAdd(formData);
+  const handleSave = async () => {
+    if (!formData.name.trim() || !formData.path.trim()) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      if (editingLibrary) {
+        await onUpdate(editingLibrary.id, formData);
+      } else {
+        await onAdd(formData);
+      }
+      setIsDialogOpen(false);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to save library';
+      setSaveError(message);
+    } finally {
+      setSaving(false);
     }
-    setIsDialogOpen(false);
   };
 
   const handleDelete = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (confirm('Êtes-vous sûr de vouloir supprimer cette library ?')) {
+    if (confirm('Are you sure you want to delete this library?')) {
       onDelete(id);
     }
   };
@@ -102,17 +116,8 @@ export function Libraries({
     onScan(id);
   };
 
-  const formatSize = (bytes: number) => {
-    if (!bytes || bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes =['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
-  };
-
-  const getLibraryStats = (library: Library) => {
-    // TODO: Mettre à jour avec les vraies sous-catégories quand l'API sera prête
-    return { total: library.videoCount || 0, pending: 0, compressed: 0, bypassed: 0 };
+  const getLibraryStats = (library: Library): LibraryStats => {
+    return libraryStats[library.id] || { total: 0, UNTESTED: 0, SIZE_OK: 0, SHOULD_COMPRESS: 0, COMPRESSING: 0, BYPASSED: 0, FORCE_COMPRESS: 0, ERROR: 0 };
   };
 
   return (
@@ -122,12 +127,12 @@ export function Libraries({
         <div>
           <h2 className="text-2xl font-bold text-white">Libraries</h2>
           <p className="text-slate-400 mt-1">
-            Gérez les dossiers sources de vos vidéos et assignez-leur des profils de compression
+            Manage source folders and assign compression profiles
           </p>
         </div>
         <Button onClick={handleAdd} className="gap-2">
           <Plus className="w-4 h-4" />
-          Nouvelle library
+          New Library
         </Button>
       </div>
 
@@ -158,7 +163,7 @@ export function Libraries({
                       size="icon"
                       onClick={(e) => handleScan(library.id, e)}
                       className="text-slate-400 hover:text-blue-400"
-                      title="Scanner"
+                      title="Scan"
                     >
                       <RefreshCw className="w-4 h-4" />
                     </Button>
@@ -167,7 +172,7 @@ export function Libraries({
                       size="icon"
                       onClick={(e) => handleEdit(library, e)}
                       className="text-slate-400 hover:text-white"
-                      title="Modifier"
+                      title="Edit"
                     >
                       <Edit2 className="w-4 h-4" />
                     </Button>
@@ -176,7 +181,7 @@ export function Libraries({
                       size="icon"
                       onClick={(e) => handleDelete(library.id, e)}
                       className="text-slate-400 hover:text-red-400"
-                      title="Supprimer"
+                      title="Delete"
                     >
                       <Trash2 className="w-4 h-4" />
                     </Button>
@@ -195,26 +200,26 @@ export function Libraries({
                     <div className="text-lg font-bold text-white">{stats.total}</div>
                     <div className="text-xs text-slate-500">Total</div>
                   </div>
-                  <div className="bg-slate-800/50 rounded-lg p-2 text-center opacity-50">
-                    <div className="text-lg font-bold text-amber-400">-</div>
-                    <div className="text-xs text-slate-500">Attente</div>
+                  <div className="bg-slate-800/50 rounded-lg p-2 text-center">
+                    <div className="text-lg font-bold text-amber-400">{stats.UNTESTED + stats.SHOULD_COMPRESS + stats.FORCE_COMPRESS}</div>
+                    <div className="text-xs text-slate-500">Pending</div>
                   </div>
-                  <div className="bg-slate-800/50 rounded-lg p-2 text-center opacity-50">
-                    <div className="text-lg font-bold text-green-400">-</div>
-                    <div className="text-xs text-slate-500">Compressés</div>
+                  <div className="bg-slate-800/50 rounded-lg p-2 text-center">
+                    <div className="text-lg font-bold text-green-400">{stats.SIZE_OK}</div>
+                    <div className="text-xs text-slate-500">Compressed</div>
                   </div>
-                  <div className="bg-slate-800/50 rounded-lg p-2 text-center opacity-50">
-                    <div className="text-lg font-bold text-slate-400">-</div>
-                    <div className="text-xs text-slate-500">Bypassés</div>
+                  <div className="bg-slate-800/50 rounded-lg p-2 text-center">
+                    <div className="text-lg font-bold text-slate-400">{stats.BYPASSED}</div>
+                    <div className="text-xs text-slate-500">Bypassed</div>
                   </div>
                 </div>
 
-                {/* Profils assignés */}
+                {/* Assigned profiles */}
                 <div>
-                  <div className="text-xs text-slate-500 mb-2">Profils assignés:</div>
+                  <div className="text-xs text-slate-500 mb-2">Assigned profiles:</div>
                   <div className="flex flex-wrap gap-1">
                     {library.profileIds.length === 0 ? (
-                      <span className="text-sm text-slate-500 italic">Aucun profil</span>
+                      <span className="text-sm text-slate-500 italic">No profile</span>
                     ) : (
                       library.profileIds.map(pid => {
                         const profile = profiles.find(p => p.id === pid);
@@ -250,29 +255,29 @@ export function Libraries({
         })}
       </div>
 
-      {/* Dialog d'ajout/édition de Library */}
+      {/* Add/Edit Library Dialog */}
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
         <DialogContent className="max-w-lg bg-slate-900 border-slate-800">
           <DialogHeader>
             <DialogTitle className="text-white">
-              {editingLibrary ? 'Modifier la library' : 'Nouvelle library'}
+              {editingLibrary ? 'Edit Library' : 'New Library'}
             </DialogTitle>
           </DialogHeader>
           
           <div className="space-y-4 py-4">
             <div>
-              <Label htmlFor="lib-name">Nom</Label>
+              <Label htmlFor="lib-name">Name</Label>
               <Input
                 id="lib-name"
                 value={formData.name}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                placeholder="ex: Films"
+                placeholder="e.g. Movies"
                 className="bg-slate-800 border-slate-700 mt-1"
               />
             </div>
             
             <div>
-              <Label htmlFor="lib-path">Chemin sur le serveur</Label>
+              <Label htmlFor="lib-path">Server Path</Label>
               <div className="flex gap-2 mt-1">
                 <Input
                   id="lib-path"
@@ -288,7 +293,7 @@ export function Libraries({
                   className="bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
                 >
                   <FolderOpen className="w-4 h-4 mr-2" />
-                  Parcourir
+                  Browse
                 </Button>
               </div>
             </div>
@@ -299,13 +304,13 @@ export function Libraries({
                 id="lib-desc"
                 value={formData.description}
                 onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                placeholder="Description optionnelle..."
+                placeholder="Optional description..."
                 className="bg-slate-800 border-slate-700 mt-1"
               />
             </div>
 
             <div>
-              <Label>Profils de compression</Label>
+              <Label>Compression Profiles</Label>
               <div className="mt-2 space-y-2 max-h-40 overflow-y-auto p-2 bg-slate-950 rounded-md border border-slate-800">
                 {profiles.map(profile => (
                   <div key={profile.id} className="flex items-center gap-2">
@@ -329,7 +334,7 @@ export function Libraries({
                   </div>
                 ))}
                 {profiles.length === 0 && (
-                  <p className="text-sm text-slate-500 italic">Aucun profil disponible</p>
+                  <p className="text-sm text-slate-500 italic">No profiles available</p>
                 )}
               </div>
             </div>
@@ -337,16 +342,17 @@ export function Libraries({
             <div className="flex items-center justify-between pt-4 border-t border-slate-800">
               <div className="flex items-center gap-2">
                 <Switch
+                  id="auto-scan"
                   checked={formData.autoScan}
                   onCheckedChange={(checked) => setFormData({ ...formData, autoScan: checked })}
                 />
-                <Label className="cursor-pointer" onClick={() => setFormData({ ...formData, autoScan: !formData.autoScan })}>
-                  Scan automatique
+                <Label htmlFor="auto-scan" className="cursor-pointer">
+                  Auto Scan
                 </Label>
               </div>
               {formData.autoScan && (
                 <div className="flex items-center gap-2">
-                  <Label className="text-sm text-slate-400">Toutes les</Label>
+                  <Label className="text-sm text-slate-400">Every</Label>
                   <Input
                     type="number"
                     min="1"
@@ -361,23 +367,26 @@ export function Libraries({
           </div>
 
           <DialogFooter>
+            {saveError && (
+              <p className="text-sm text-red-400 mr-auto">{saveError}</p>
+            )}
             <Button variant="outline" onClick={() => setIsDialogOpen(false)} className="border-slate-700 hover:bg-slate-800">
               <X className="w-4 h-4 mr-2" />
-              Annuler
+              Cancel
             </Button>
-            <Button onClick={handleSave} className="bg-blue-600 hover:bg-blue-700 text-white">
+            <Button onClick={handleSave} disabled={saving} className="bg-blue-600 hover:bg-blue-700 text-white">
               <Save className="w-4 h-4 mr-2" />
-              {editingLibrary ? 'Mettre à jour' : 'Créer'}
+              {editingLibrary ? 'Update' : 'Create'}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {/* Dialog du File Browser (séparé pour éviter les conflits de z-index avec Radix) */}
+      {/* File Browser Dialog (separated to avoid Radix z-index conflicts) */}
       <Dialog open={isFileBrowserOpen} onOpenChange={setIsFileBrowserOpen}>
         <DialogContent className="max-w-2xl bg-slate-900 border-slate-800">
           <DialogHeader>
-            <DialogTitle className="text-white">Sélectionner un dossier source</DialogTitle>
+            <DialogTitle className="text-white">Select Source Folder</DialogTitle>
           </DialogHeader>
           <div className="py-4">
             <FileBrowser 

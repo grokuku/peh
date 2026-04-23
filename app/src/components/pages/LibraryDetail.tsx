@@ -8,6 +8,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { formatSize } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
@@ -18,19 +19,18 @@ import type { Library, CompressionProfile } from '@/types';
 
 interface LibraryDetailProps {
   library: Library;
-  videos: any[]; // Ignoré, conservé pour compatibilité des props avec le parent
   profiles: CompressionProfile[];
   onBack: () => void;
-  onSetBypass: (videoIds: string[], bypass: boolean, reason?: string) => void;
-  onCompress: (videoId: string) => void;
+  onSetOverride: (videoId: string, status: 'BYPASSED' | 'FORCE_COMPRESS') => Promise<void>;
+  onSetOverrideBulk: (videoIds: string[], status: 'BYPASSED' | 'FORCE_COMPRESS') => Promise<void>;
 }
 
 export function LibraryDetail({ 
   library, 
   profiles, 
   onBack, 
-  onSetBypass, 
-  onCompress 
+  onSetOverride,
+  onSetOverrideBulk
 }: LibraryDetailProps) {
   // Data State
   const [serverVideos, setServerVideos] = useState<any[]>([]);
@@ -51,6 +51,14 @@ export function LibraryDetail({
   const [codecFilter, setCodecFilter] = useState('all');
   const [compressedFilter, setCompressedFilter] = useState('all');
 
+  // Debounced search: only update after user stops typing for 300ms
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(searchQuery), 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
   // Selection State
   const [selectedVideos, setSelectedVideos] = useState<Set<string>>(new Set());
   const[isBypassDialogOpen, setIsBypassDialogOpen] = useState(false);
@@ -63,7 +71,7 @@ export function LibraryDetail({
         const data = await res.json();
         setStats({
           total: data.total,
-          pending: data.SHOULD_COMPRESS + data.UNTESTED,
+          pending: data.SHOULD_COMPRESS + data.UNTESTED + data.FORCE_COMPRESS,
           compressed: data.SIZE_OK,
           bypassed: data.BYPASSED,
           compressing: data.COMPRESSING,
@@ -83,7 +91,7 @@ export function LibraryDetail({
         limit: limit.toString(),
         sortBy,
         sortOrder,
-        ...(searchQuery && { search: searchQuery }),
+        ...(debouncedSearch && { search: debouncedSearch }),
         ...(statusFilter !== 'all' && { status: statusFilter }),
         ...(codecFilter !== 'all' && { codec: codecFilter }),
         ...(compressedFilter !== 'all' && { isCompressed: compressedFilter })
@@ -101,17 +109,14 @@ export function LibraryDetail({
     } finally {
       setIsLoading(false);
     }
-  },[library.id, page, limit, sortBy, sortOrder, searchQuery, statusFilter, codecFilter, compressedFilter]);
+  },[library.id, page, limit, sortBy, sortOrder, debouncedSearch, statusFilter, codecFilter, compressedFilter]);
 
   useEffect(() => {
     fetchStats();
   }, [fetchStats]);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      fetchVideos();
-    }, 300);
-    return () => clearTimeout(timer);
+    fetchVideos();
   }, [fetchVideos]);
 
   // Handlers
@@ -128,14 +133,6 @@ export function LibraryDetail({
   const SortIcon = ({ field }: { field: string }) => {
     if (sortBy !== field) return <ArrowUpDown className="w-3 h-3 ml-2 text-slate-600" />;
     return sortOrder === 'asc' ? <ArrowUp className="w-3 h-3 ml-2 text-blue-400" /> : <ArrowDown className="w-3 h-3 ml-2 text-blue-400" />;
-  };
-
-  const formatSize = (bytes: number) => {
-    if (!bytes || bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes =['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
   };
 
   const formatDuration = (seconds: number) => {
@@ -198,12 +195,9 @@ export function LibraryDetail({
     setSelectedVideos(newSelected);
   };
 
-  const handleActionAndRefresh = async (action: () => void) => {
-    action();
-    setTimeout(() => {
-      fetchVideos();
-      fetchStats();
-    }, 1000);
+  const handleActionAndRefresh = async (action: () => Promise<void> | void) => {
+    await action();
+    await Promise.all([fetchVideos(), fetchStats()]);
   };
 
   return (
@@ -254,8 +248,11 @@ export function LibraryDetail({
               <SelectItem value="all">Tous statuts</SelectItem>
               <SelectItem value="UNTESTED">Non scanné</SelectItem>
               <SelectItem value="SHOULD_COMPRESS">À compresser</SelectItem>
+              <SelectItem value="COMPRESSING">En cours</SelectItem>
               <SelectItem value="SIZE_OK">Taille OK</SelectItem>
               <SelectItem value="BYPASSED">Bypassé</SelectItem>
+              <SelectItem value="FORCE_COMPRESS">Forcée</SelectItem>
+              <SelectItem value="ERROR">Erreur</SelectItem>
             </SelectContent>
           </Select>
 
@@ -287,10 +284,10 @@ export function LibraryDetail({
           <div className="flex items-center gap-2">
             <span className="text-sm text-slate-400 mr-2">{selectedVideos.size} sélectionnée(s)</span>
             <Button variant="outline" size="sm" onClick={() => setIsBypassDialogOpen(true)} className="gap-2 h-9">
-              <Ban className="w-4 h-4" /> Bypass
+              <Ban className="w-4 h-4" /> Exclure
             </Button>
-            <Button variant="outline" size="sm" onClick={() => handleActionAndRefresh(() => { onSetBypass(Array.from(selectedVideos), false); setSelectedVideos(new Set()); })} className="gap-2 h-9">
-              <CheckCircle className="w-4 h-4" /> Annuler bypass
+            <Button variant="outline" size="sm" onClick={() => handleActionAndRefresh(() => onSetOverrideBulk([...selectedVideos], 'FORCE_COMPRESS').then(() => setSelectedVideos(new Set())))} className="gap-2 h-9">
+              <CheckCircle className="w-4 h-4" /> Réinclure
             </Button>
           </div>
         )}
@@ -345,7 +342,7 @@ export function LibraryDetail({
                           <div className="min-w-0">
                             <p className="font-medium text-white truncate max-w-sm" title={video.filename}>{video.filename}</p>
                             <p className="text-xs text-slate-500">
-                              {video.videoCodec?.toUpperCase() || 'Inconnu'} • {video.seriesTitle ? `${video.seriesTitle} (S${video.season || 0}E${video.episode || 0})` : 'Film'}
+                              {video.videoCodec?.toUpperCase() || 'Inconnu'} • {video.seriesTitle ? `${video.seriesTitle}${video.season != null ? ` S${video.season}` : ''}${video.episode != null ? `E${video.episode}` : ''}` : 'Film'}
                             </p>
                           </div>
                         </div>
@@ -382,18 +379,18 @@ export function LibraryDetail({
                             <Button variant="ghost" size="icon" className="text-slate-400"><MoreHorizontal className="w-4 h-4" /></Button>
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end" className="bg-slate-800 border-slate-700">
-                            {video.status === 'SHOULD_COMPRESS' && (
-                              <DropdownMenuItem onClick={() => handleActionAndRefresh(() => onCompress(video.id))}>
-                                <Play className="w-4 h-4 mr-2" /> Compresser
+                            {(video.status === 'SHOULD_COMPRESS' || video.status === 'UNTESTED') && (
+                              <DropdownMenuItem onClick={() => handleActionAndRefresh(() => onSetOverride(video.id, 'FORCE_COMPRESS'))}>
+                                <Play className="w-4 h-4 mr-2" /> Forcer l'encodage
                               </DropdownMenuItem>
                             )}
                             {video.status !== 'BYPASSED' ? (
-                              <DropdownMenuItem onClick={() => handleActionAndRefresh(() => onSetBypass([video.id], true, 'Bypass manuel'))}>
-                                <Ban className="w-4 h-4 mr-2" /> Exclure (Bypass)
+                              <DropdownMenuItem onClick={() => handleActionAndRefresh(() => onSetOverride(video.id, 'BYPASSED'))}>
+                                <Ban className="w-4 h-4 mr-2" /> Exclure
                               </DropdownMenuItem>
                             ) : (
-                              <DropdownMenuItem onClick={() => handleActionAndRefresh(() => onSetBypass([video.id], false))}>
-                                <CheckCircle className="w-4 h-4 mr-2" /> Annuler bypass
+                              <DropdownMenuItem onClick={() => handleActionAndRefresh(() => onSetOverride(video.id, 'FORCE_COMPRESS'))}>
+                                <CheckCircle className="w-4 h-4 mr-2" /> Réinclure
                               </DropdownMenuItem>
                             )}
                           </DropdownMenuContent>
@@ -424,7 +421,7 @@ export function LibraryDetail({
         </CardContent>
       </Card>
 
-      {/* Dialog Bypass */}
+      {/* Dialogue Exclusion */}
       <Dialog open={isBypassDialogOpen} onOpenChange={setIsBypassDialogOpen}>
         <DialogContent className="bg-slate-900 border-slate-800">
           <DialogHeader><DialogTitle className="text-white">Exclure {selectedVideos.size} vidéo(s)</DialogTitle></DialogHeader>
@@ -440,7 +437,7 @@ export function LibraryDetail({
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setIsBypassDialogOpen(false)}>Annuler</Button>
-            <Button onClick={() => handleActionAndRefresh(() => { onSetBypass(Array.from(selectedVideos), true, bypassReason); setIsBypassDialogOpen(false); setSelectedVideos(new Set()); setBypassReason(''); })} variant="secondary">
+            <Button onClick={() => handleActionAndRefresh(() => onSetOverrideBulk([...selectedVideos], 'BYPASSED').then(() => { setIsBypassDialogOpen(false); setSelectedVideos(new Set()); setBypassReason(''); }))} variant="secondary">
               <Ban className="w-4 h-4 mr-2" /> Confirmer
             </Button>
           </DialogFooter>

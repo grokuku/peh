@@ -18,7 +18,9 @@ model Library {
   id          String   @id @default(uuid())
   name        String
   path        String   @unique
+  description String?
   autoScan    Boolean  @default(false)
+  scanInterval Int    @default(60)
   profileIds  String   @default("[]") // JSON
   
   videos      Video[]
@@ -30,8 +32,18 @@ model Library {
 model CompressionProfile {
   id              String  @id @default(uuid())
   name            String
+  description     String?
   type            String  @default("ENCODE")
 
+  // Matching criteria
+  minDuration     Int?    // in seconds
+  maxDuration     Int?    // in seconds
+  minResolution  Int?    // in pixels (height)
+  maxResolution  Int?    // in pixels (height)
+  minSize         Int?    // in MB
+  maxSize         Int?    // in MB
+
+  // Encoder settings
   encoder         String?
   container       String?
   videoCQ         Int?
@@ -46,12 +58,14 @@ model CompressionProfile {
   cleanForceFlag  Boolean @default(false)
   noStreamsRename Boolean @default(false)
   
+  // Filtering
   brBracket       String?
   tagFilter       String?
   maxGrowthRatio  Int?
   noFilterRemux   Boolean @default(false)
   noGrowthRemux   Boolean @default(false)
   
+  // Processing
   threads         Int?
   noBackup        Boolean @default(false)
   backupDir       String?
@@ -88,6 +102,8 @@ model Video {
   // Queue Status
   status          String   @default("UNTESTED")
   matchedProfileId String?
+  lastEncodeOutput String? // Pouille Encoder stdout for diagnostics
+  encodeError      String? // Last encode error message
   
   libraryId       String
   library         Library  @relation(fields: [libraryId], references:[id], onDelete: Cascade)

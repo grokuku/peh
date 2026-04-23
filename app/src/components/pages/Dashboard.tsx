@@ -1,3 +1,4 @@
+import type { Page } from '@/App';
 import { 
   Film, 
   FolderOpen, 
@@ -6,57 +7,52 @@ import {
   HardDrive,
   TrendingDown,
   CheckCircle,
-  Loader2
+  Loader2,
+  Activity,
+  XCircle
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Progress } from '@/components/ui/progress';
-import type { Video, Library, CompressionProfile } from '@/types';
+import type { Library, GlobalStats } from '@/types';
+import { formatSize } from '@/lib/utils';
 
 interface DashboardProps {
-  videos: Video[];
   libraries: Library[];
-  profiles: CompressionProfile[];
-  onPageChange: (page: 'dashboard' | 'profiles' | 'libraries') => void;
+  globalStats: GlobalStats;
+  onEnqueue: () => Promise<any>;
+  onPageChange: (page: Page) => void;
 }
 
-export function Dashboard({ libraries, profiles: _profiles, onPageChange }: DashboardProps) {
-  // Statistiques calculées via les données de librairies
-  const totalVideos = libraries.reduce((acc, lib) => acc + (lib.videoCount || 0), 0);
-  const totalOriginalSize = libraries.reduce((acc, lib) => acc + (lib.totalSize || 0), 0);
+export function Dashboard({ libraries, globalStats, onEnqueue, onPageChange }: DashboardProps) {
+  const totalVideos = globalStats.total;
+  const totalOriginalSize = globalStats.totalOriginalSize;
   
-  // TODO: Pour l'instant à 0, nécessitera un endpoint backend /api/stats
-  const pendingVideos = 0; 
-  const compressedVideos = 0;
-  const bypassedVideos = 0;
-  const compressingVideos = 0;
-  const totalCompressedSize = 0;
+  // Stats from backend
+  const pendingVideos = globalStats.UNTESTED + globalStats.SHOULD_COMPRESS + globalStats.FORCE_COMPRESS;
+  const compressedVideos = globalStats.SIZE_OK;
+  const bypassedVideos = globalStats.BYPASSED;
+  const compressingVideos = globalStats.COMPRESSING;
+  const errorVideos = globalStats.ERROR;
   
-  const spaceSaved = totalOriginalSize - totalCompressedSize;
+  // Space saved from compressed videos
+  const spaceSaved = globalStats.totalSpaceSaved;
   const spaceSavedPercent = totalOriginalSize > 0 ? (spaceSaved / totalOriginalSize) * 100 : 0;
-
-  const formatSize = (bytes: number) => {
-    if (!bytes || bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes =['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
-  };
+  const compressedSize = globalStats.totalCompressedSize;
 
   return (
     <div className="space-y-6">
-      {/* Stats Overview */}
+      {/* Key Metrics */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         <Card className="bg-slate-900 border-slate-800">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-medium text-slate-400 flex items-center gap-2">
               <Film className="w-4 h-4" />
-              Total Vidéos
+              Total vidéos
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-3xl font-bold text-white">{totalVideos}</div>
-            <p className="text-xs text-slate-500 mt-1">dans {libraries.length} libraries</p>
+            <div className="text-3xl font-bold text-white">{totalVideos.toLocaleString('fr-FR')}</div>
+            <p className="text-xs text-slate-500 mt-1">{formatSize(totalOriginalSize)} au total</p>
           </CardContent>
         </Card>
 
@@ -69,7 +65,7 @@ export function Dashboard({ libraries, profiles: _profiles, onPageChange }: Dash
           </CardHeader>
           <CardContent>
             <div className="text-3xl font-bold text-amber-400">{pendingVideos}</div>
-            <p className="text-xs text-slate-500 mt-1">à compresser</p>
+            <p className="text-xs text-slate-500 mt-1">à traiter</p>
           </CardContent>
         </Card>
 
@@ -82,7 +78,7 @@ export function Dashboard({ libraries, profiles: _profiles, onPageChange }: Dash
           </CardHeader>
           <CardContent>
             <div className="text-3xl font-bold text-green-400">{compressedVideos}</div>
-            <p className="text-xs text-slate-500 mt-1">avec succès</p>
+            <p className="text-xs text-slate-500 mt-1">{formatSize(compressedSize)} après compression</p>
           </CardContent>
         </Card>
 
@@ -90,59 +86,87 @@ export function Dashboard({ libraries, profiles: _profiles, onPageChange }: Dash
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-medium text-slate-400 flex items-center gap-2">
               <TrendingDown className="w-4 h-4" />
-              Espace gagné
+              Espace économisé
             </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-3xl font-bold text-blue-400">{formatSize(spaceSaved)}</div>
-            <p className="text-xs text-slate-500 mt-1">{spaceSavedPercent.toFixed(1)}% d'économie</p>
+            <p className="text-xs text-slate-500 mt-1">{spaceSavedPercent.toFixed(1)}% de réduction</p>
           </CardContent>
         </Card>
       </div>
 
-      {/* Status Cards */}
+      {/* Status Details + Actions */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Compression Status */}
+        {/* Status Breakdown */}
         <Card className="bg-slate-900 border-slate-800 lg:col-span-2">
           <CardHeader>
             <CardTitle className="text-white flex items-center gap-2">
               <Minimize2 className="w-5 h-5 text-blue-400" />
-              Statut de compression
+              État du traitement
             </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="space-y-4">
-              {/* En cours */}
+              {/* In progress */}
               {compressingVideos > 0 && (
                 <div className="bg-blue-500/10 border border-blue-500/20 rounded-lg p-4">
-                  <div className="flex items-center gap-3 mb-2">
+                  <div className="flex items-center gap-3">
                     <Loader2 className="w-5 h-5 text-blue-400 animate-spin" />
-                    <span className="text-blue-400 font-medium">Compression en cours</span>
+                    <span className="text-blue-400 font-medium">Encodage en cours</span>
                     <span className="text-slate-400 text-sm">{compressingVideos} fichier(s)</span>
                   </div>
-                  <Progress value={45} className="h-2" />
                 </div>
               )}
 
-              {/* Stats détaillées */}
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              {errorVideos > 0 && (
+                <div className="bg-red-500/10 border border-red-500/20 rounded-lg p-4">
+                  <div className="flex items-center gap-3">
+                    <XCircle className="w-5 h-5 text-red-400" />
+                    <span className="text-red-400 font-medium">{errorVideos} erreur(s)</span>
+                  </div>
+                </div>
+              )}
+
+              {/* Status grid */}
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
                 <div className="bg-slate-800/50 rounded-lg p-3 text-center">
-                  <div className="text-2xl font-bold text-amber-400">{pendingVideos}</div>
-                  <div className="text-xs text-slate-400">En attente</div>
+                  <div className="text-2xl font-bold text-slate-400">{globalStats.UNTESTED}</div>
+                  <div className="text-xs text-slate-500">Non scanné</div>
+                </div>
+                <div className="bg-slate-800/50 rounded-lg p-3 text-center">
+                  <div className="text-2xl font-bold text-amber-400">{globalStats.SHOULD_COMPRESS + globalStats.FORCE_COMPRESS}</div>
+                  <div className="text-xs text-slate-500">À compresser</div>
                 </div>
                 <div className="bg-slate-800/50 rounded-lg p-3 text-center">
                   <div className="text-2xl font-bold text-blue-400">{compressingVideos}</div>
-                  <div className="text-xs text-slate-400">En cours</div>
+                  <div className="text-xs text-slate-500">En cours</div>
                 </div>
                 <div className="bg-slate-800/50 rounded-lg p-3 text-center">
                   <div className="text-2xl font-bold text-green-400">{compressedVideos}</div>
-                  <div className="text-xs text-slate-400">Terminées</div>
+                  <div className="text-xs text-slate-500">Terminées</div>
                 </div>
                 <div className="bg-slate-800/50 rounded-lg p-3 text-center">
-                  <div className="text-2xl font-bold text-slate-400">{bypassedVideos}</div>
-                  <div className="text-xs text-slate-400">Bypassées</div>
+                  <div className="text-2xl font-bold text-slate-500">{bypassedVideos}</div>
+                  <div className="text-xs text-slate-500">Exclues</div>
                 </div>
               </div>
+
+              {/* Space saved bar */}
+              {totalOriginalSize > 0 && (
+                <div className="mt-4">
+                  <div className="flex justify-between text-sm text-slate-400 mb-1">
+                    <span>Espace économisé</span>
+                    <span>{formatSize(spaceSaved)} sur {formatSize(totalOriginalSize)} ({spaceSavedPercent.toFixed(1)}%)</span>
+                  </div>
+                  <div className="w-full h-3 bg-slate-800 rounded-full overflow-hidden">
+                    <div 
+                      className="h-full bg-gradient-to-r from-blue-500 to-green-500 rounded-full transition-all"
+                      style={{ width: `${Math.min(spaceSavedPercent, 100)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -155,11 +179,27 @@ export function Dashboard({ libraries, profiles: _profiles, onPageChange }: Dash
           <CardContent className="space-y-3">
             <Button 
               className="w-full justify-start gap-2" 
+              variant="default"
+              onClick={onEnqueue}
+            >
+              <HardDrive className="w-4 h-4" />
+              Lancer la compression
+            </Button>
+            <Button 
+              className="w-full justify-start gap-2" 
+              variant="outline"
+              onClick={() => onPageChange('encoding')}
+            >
+              <Activity className="w-4 h-4" />
+              Suivi encodage
+            </Button>
+            <Button 
+              className="w-full justify-start gap-2" 
               variant="outline"
               onClick={() => onPageChange('libraries')}
             >
               <FolderOpen className="w-4 h-4" />
-              Gérer les libraries
+              Gérer les bibliothèques
             </Button>
             <Button 
               className="w-full justify-start gap-2" 
@@ -168,10 +208,6 @@ export function Dashboard({ libraries, profiles: _profiles, onPageChange }: Dash
             >
               <Minimize2 className="w-4 h-4" />
               Configurer les profils
-            </Button>
-            <Button className="w-full justify-start gap-2" variant="default">
-              <HardDrive className="w-4 h-4" />
-              Lancer la compression
             </Button>
           </CardContent>
         </Card>
@@ -182,15 +218,19 @@ export function Dashboard({ libraries, profiles: _profiles, onPageChange }: Dash
         <CardHeader>
           <CardTitle className="text-white flex items-center gap-2">
             <FolderOpen className="w-5 h-5 text-purple-400" />
-            Aperçu des libraries
+            Bibliothèques
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {libraries.map(lib => {
-              const libVideosCount = lib.videoCount || 0;
-              const libPending = 0; // TODO: Necessite un appel API
-              return (
+          {libraries.length === 0 ? (
+            <div className="text-center py-8">
+              <FolderOpen className="w-12 h-12 text-slate-600 mx-auto mb-4" />
+              <h3 className="text-lg font-medium text-slate-300 mb-2">Aucune bibliothèque</h3>
+              <p className="text-sm text-slate-500">Ajoutez une bibliothèque pour commencer.</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {libraries.map(lib => (
                 <div 
                   key={lib.id} 
                   className="bg-slate-800/50 rounded-lg p-4 cursor-pointer hover:bg-slate-800 transition-colors"
@@ -198,21 +238,16 @@ export function Dashboard({ libraries, profiles: _profiles, onPageChange }: Dash
                 >
                   <div className="flex items-start justify-between mb-2">
                     <h3 className="font-medium text-white">{lib.name}</h3>
-                    {libPending > 0 && (
-                      <span className="bg-amber-500/20 text-amber-400 text-xs px-2 py-0.5 rounded-full">
-                        {libPending}
-                      </span>
-                    )}
                   </div>
                   <p className="text-xs text-slate-400 mb-3 line-clamp-1">{lib.path}</p>
                   <div className="flex items-center justify-between text-sm">
-                    <span className="text-slate-500">{libVideosCount} vidéos</span>
+                    <span className="text-slate-500">{lib.videoCount || 0} vidéos</span>
                     <span className="text-slate-500">{formatSize(lib.totalSize)}</span>
                   </div>
                 </div>
-              );
-            })}
-          </div>
+              ))}
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

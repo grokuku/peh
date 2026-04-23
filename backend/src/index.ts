@@ -2,55 +2,230 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import { Queue } from 'bullmq';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from './config/prisma';
+import { setEncodeConcurrency, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue } from './queue/engine';
+import { matchLibraryVideos } from './services/matcher';
+import { getQueueStatus } from './services/docker';
 
 import './queue/worker';
+import './queue/engine';
 
-// Fix for BigInt JSON serialization
-(BigInt.prototype as any).toJSON = function () {
-    return this.toString();
-};
+// BigInt serialization: convert to string for JSON responses to avoid precision loss
+function serializeBigInt(obj: any): any {
+    if (obj === null || obj === undefined) return obj;
+    if (typeof obj === 'bigint') return obj.toString();
+    if (Array.isArray(obj)) return obj.map(serializeBigInt);
+    if (typeof obj === 'object') {
+        const result: any = {};
+        for (const key of Object.keys(obj)) {
+            result[key] = serializeBigInt(obj[key]);
+        }
+        return result;
+    }
+    return obj;
+}
 
-const prisma = new PrismaClient();
+// Safe JSON parse for profileIds with fallback
+function parseProfileIds(raw: string): string[] {
+    try {
+        return JSON.parse(raw);
+    } catch {
+        return [];
+    }
+}
+
+// Validate that a given path resolves inside the allowed FS_ROOT
+function isPathWithinRoot(userPath: string): boolean {
+    const root = path.resolve(FS_ROOT);
+    if (root === '/') return true;
+    const resolved = path.resolve(root, userPath);
+    return resolved === root || resolved.startsWith(root + path.sep);
+}
+
 const app = express();
 const PORT = process.env.PORT || 3000;
+const FS_ROOT = process.env.FS_ROOT || '/';
 
 const scanQueue = new Queue('library-scan', { 
-    connection: { host: 'peh-redis', port: 6379 } 
+    connection: { host: process.env.REDIS_HOST || 'peh-redis', port: 6379 } 
 });
 
 app.use(express.json());
 
 app.get('/api/health', (req, res) => {
-    res.json({ status: 'ok', message: 'PEF Backend is running' });
+    res.json({ status: 'ok', message: 'PEH Backend is running' });
+});
+
+// --- Global Settings (Singleton with upsert) ---
+async function getOrCreateSettings() {
+    const settings = await prisma.globalSettings.upsert({
+        where: { id: '__singleton__' },
+        update: {},
+        create: {
+            id: '__singleton__',
+            maxConcurrentJobs: 1,
+            maxJobsPerHour: 0,
+            scheduleWindow: JSON.stringify({ enabled: false, startTime: '22:00', endTime: '08:00' }),
+        }
+    });
+    return settings;
+}
+
+app.get('/api/settings', async (req, res) => {
+    try {
+        const settings = await getOrCreateSettings();
+        res.json({
+            ...settings,
+            scheduleWindow: JSON.parse(settings.scheduleWindow),
+        });
+    } catch (err) {
+        console.error('Error fetching settings:', err);
+        res.status(500).json({ error: 'Failed to fetch settings' });
+    }
+});
+
+app.put('/api/settings', async (req, res) => {
+    try {
+        const current = await getOrCreateSettings();
+        const { maxConcurrentJobs, maxJobsPerHour, scheduleWindow } = req.body;
+
+        const data: any = {};
+        if (maxConcurrentJobs !== undefined) {
+            const val = parseInt(maxConcurrentJobs, 10);
+            if (isNaN(val) || val < 1 || val > 16) {
+                res.status(400).json({ error: 'maxConcurrentJobs must be between 1 and 16' });
+                return;
+            }
+            data.maxConcurrentJobs = val;
+        }
+        if (maxJobsPerHour !== undefined) {
+            const val = parseInt(maxJobsPerHour, 10);
+            if (isNaN(val) || val < 0 || val > 1000) {
+                res.status(400).json({ error: 'maxJobsPerHour must be between 0 and 1000' });
+                return;
+            }
+            data.maxJobsPerHour = val;
+        }
+        if (scheduleWindow !== undefined) {
+            if (
+                typeof scheduleWindow !== 'object' || scheduleWindow === null ||
+                typeof scheduleWindow.enabled !== 'boolean' ||
+                typeof scheduleWindow.startTime !== 'string' ||
+                typeof scheduleWindow.endTime !== 'string' ||
+                !/^\d{2}:\d{2}$/.test(scheduleWindow.startTime) ||
+                !/^\d{2}:\d{2}$/.test(scheduleWindow.endTime)
+            ) {
+                res.status(400).json({ error: 'Invalid scheduleWindow: must have enabled (boolean), startTime and endTime (HH:MM)' });
+                return;
+            }
+            data.scheduleWindow = JSON.stringify(scheduleWindow);
+        }
+
+        const updated = await prisma.globalSettings.update({
+            where: { id: current.id },
+            data,
+        });
+
+        if (data.maxConcurrentJobs !== undefined) {
+            try {
+                setEncodeConcurrency(data.maxConcurrentJobs);
+            } catch (err) {
+                console.error('Error updating encode concurrency:', err);
+            }
+        }
+
+        res.json({
+            ...updated,
+            scheduleWindow: JSON.parse(updated.scheduleWindow),
+        });
+    } catch (err) {
+        console.error('Error updating settings:', err);
+        res.status(500).json({ error: 'Failed to update settings' });
+    }
+});
+
+// --- Profiles CRUD ---
+app.get('/api/profiles', async (req, res) => {
+    try {
+        const profiles = await prisma.compressionProfile.findMany({
+            orderBy: { createdAt: 'desc' }
+        });
+        res.json(profiles);
+    } catch (err) {
+        console.error('Error fetching profiles:', err);
+        res.status(500).json({ error: 'Failed to fetch profiles' });
+    }
+});
+
+app.post('/api/profiles', async (req, res) => {
+    try {
+        const { name, type, description } = req.body;
+        if (!name || typeof name !== 'string' || name.trim().length === 0) {
+            res.status(400).json({ error: 'Profile name is required' });
+            return;
+        }
+        const data = {
+            ...req.body,
+            name: name.trim(),
+            type: type || 'ENCODE',
+        };
+        const profile = await prisma.compressionProfile.create({ data });
+        res.json(profile);
+    } catch (err) {
+        console.error('Error creating profile:', err);
+        res.status(500).json({ error: 'Failed to create profile' });
+    }
+});
+
+app.put('/api/profiles/:id', async (req, res) => {
+    try {
+        const { id } = req.params;
+        const data = req.body;
+        const profile = await prisma.compressionProfile.update({
+            where: { id },
+            data
+        });
+        res.json(profile);
+    } catch (err) {
+        console.error('Error updating profile:', err);
+        res.status(500).json({ error: 'Failed to update profile' });
+    }
+});
+
+app.delete('/api/profiles/:id', async (req, res) => {
+    try {
+        const { id } = req.params;
+        await prisma.compressionProfile.delete({ where: { id } });
+        res.json({ success: true });
+    } catch (err) {
+        console.error('Error deleting profile:', err);
+        res.status(500).json({ error: 'Failed to delete profile' });
+    }
 });
 
 // --- Libraries CRUD ---
 app.get('/api/libraries', async (req, res) => {
     try {
-        // On récupère les bibliothèques avec le compte des vidéos
         const libs = await prisma.library.findMany({
             include: {
                 _count: { select: { videos: true } }
             }
         });
         
-        // On demande à la BDD de faire la somme des tailles par bibliothèque
         const sizes = await prisma.video.groupBy({
-            by:['libraryId'],
+            by: ['libraryId'],
             _sum: { originalSizeBytes: true }
         });
 
         const parsedLibs = libs.map(l => {
-            // On associe la taille calculée à la bonne bibliothèque
             const libSizeInfo = sizes.find(s => s.libraryId === l.id);
             const libSize = libSizeInfo?._sum?.originalSizeBytes || 0n;
             
             return {
                 ...l,
-                profileIds: JSON.parse(l.profileIds),
+                profileIds: parseProfileIds(l.profileIds),
                 videoCount: l._count.videos,
-                totalSize: Number(libSize) // Conversion du BigInt pour le JSON
+                totalSize: serializeBigInt(libSize),
             };
         });
         res.json(parsedLibs);
@@ -62,16 +237,22 @@ app.get('/api/libraries', async (req, res) => {
 
 app.post('/api/libraries', async (req, res) => {
     try {
-        const { name, path: libPath, autoScan, profileIds } = req.body;
+        const { name, path: libPath, description, autoScan, scanInterval, profileIds } = req.body;
+        if (!isPathWithinRoot(libPath)) {
+            res.status(400).json({ error: 'Library path is outside the allowed root directory' });
+            return;
+        }
         const lib = await prisma.library.create({
             data: {
                 name,
                 path: libPath,
+                description,
                 autoScan: Boolean(autoScan),
-                profileIds: JSON.stringify(profileIds ||[])
+                scanInterval: scanInterval || 60,
+                profileIds: JSON.stringify(profileIds || [])
             }
         });
-        res.json({ ...lib, profileIds: JSON.parse(lib.profileIds), videoCount: 0, totalSize: 0 });
+        res.json({ ...lib, profileIds: parseProfileIds(lib.profileIds), videoCount: 0, totalSize: '0' });
     } catch (err) {
         console.error('Error creating library:', err);
         res.status(500).json({ error: 'Failed to create library' });
@@ -81,17 +262,23 @@ app.post('/api/libraries', async (req, res) => {
 app.put('/api/libraries/:id', async (req, res) => {
     try {
         const { id } = req.params;
-        const { name, path: libPath, autoScan, profileIds } = req.body;
+        const { name, path: libPath, description, autoScan, scanInterval, profileIds } = req.body;
+        if (libPath !== undefined && !isPathWithinRoot(libPath)) {
+            res.status(400).json({ error: 'Library path is outside the allowed root directory' });
+            return;
+        }
         const lib = await prisma.library.update({
             where: { id },
             data: {
                 name,
                 path: libPath,
+                description,
                 autoScan: Boolean(autoScan),
-                profileIds: JSON.stringify(profileIds ||[])
+                scanInterval,
+                profileIds: JSON.stringify(profileIds || [])
             }
         });
-        res.json({ ...lib, profileIds: JSON.parse(lib.profileIds) });
+        res.json({ ...lib, profileIds: parseProfileIds(lib.profileIds) });
     } catch (err) {
         console.error('Error updating library:', err);
         res.status(500).json({ error: 'Failed to update library' });
@@ -115,27 +302,24 @@ app.delete('/api/libraries/:id', async (req, res) => {
 app.get('/api/videos', async (req, res) => {
     try {
         const videos = await prisma.video.findMany({ take: 100 });
-        const mappedVideos = videos.map(v => ({
-            ...v,
-            originalSizeBytes: Number(v.originalSizeBytes),
-            compressedSizeBytes: v.compressedSizeBytes ? Number(v.compressedSizeBytes) : null,
-            bitrate: v.bitrate ? Number(v.bitrate) : null
-        }));
-        res.json(mappedVideos);
+        res.json(serializeBigInt(videos));
     } catch (err) {
         console.error('Error fetching videos:', err);
         res.status(500).json({ error: 'Failed to fetch videos' });
     }
 });
 
+// Valid sortable fields for paginated endpoint
+const VALID_SORT_FIELDS = ['filename', 'status', 'createdAt', 'originalSizeBytes', 'duration', 'bitrate', 'videoCodec'];
+
 // Server-side paginated endpoint for LibraryDetail
 app.get('/api/libraries/:id/videos', async (req, res) => {
     try {
         const { id } = req.params;
-        const page = parseInt(req.query.page as string) || 1;
-        const limit = parseInt(req.query.limit as string) || 50;
-        const sortBy = (req.query.sortBy as string) || 'filename';
-        const sortOrder = (req.query.sortOrder as string) === 'desc' ? 'desc' : 'asc';
+        const page = Math.max(parseInt(req.query.page as string) || 1, 1);
+        const rawLimit = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 200);
+        const sortBy = VALID_SORT_FIELDS.includes(req.query.sortBy as string) ? (req.query.sortBy as string) : 'filename';
+        const sortOrder = req.query.sortOrder === 'desc' ? 'desc' : 'asc';
         
         const search = req.query.search as string;
         const status = req.query.status as string;
@@ -159,34 +343,122 @@ app.get('/api/libraries/:id/videos', async (req, res) => {
             where.compressedSizeBytes = null;
         }
 
-        const skip = (page - 1) * limit;
+        const skip = (page - 1) * rawLimit;
 
-        const[total, videos] = await prisma.$transaction([
+        const [total, videos] = await prisma.$transaction([
             prisma.video.count({ where }),
             prisma.video.findMany({
                 where,
                 orderBy: { [sortBy]: sortOrder },
                 skip,
-                take: limit
+                take: rawLimit
             })
         ]);
 
-        const mappedVideos = videos.map(v => ({
-            ...v,
-            originalSizeBytes: Number(v.originalSizeBytes),
-            compressedSizeBytes: v.compressedSizeBytes ? Number(v.compressedSizeBytes) : null,
-            bitrate: v.bitrate ? Number(v.bitrate) : null
-        }));
-
         res.json({
-            data: mappedVideos,
+            data: serializeBigInt(videos),
             total,
             page,
-            totalPages: Math.ceil(total / limit)
+            totalPages: Math.ceil(total / rawLimit)
         });
     } catch (err) {
         console.error('Error fetching library videos:', err);
         res.status(500).json({ error: 'Failed to fetch library videos' });
+    }
+});
+
+// --- Global Stats API ---
+app.get('/api/stats', async (req, res) => {
+    try {
+        const statusCounts = await prisma.video.groupBy({
+            by: ['status'],
+            _count: { id: true }
+        });
+
+        const sizeAgg = await prisma.video.aggregate({
+            _sum: { 
+                originalSizeBytes: true,
+                compressedSizeBytes: true
+            }
+        });
+
+        const savedAgg = await prisma.video.aggregate({
+            _sum: { 
+                originalSizeBytes: true,
+                compressedSizeBytes: true
+            },
+            where: { 
+                compressedSizeBytes: { not: null } 
+            }
+        });
+
+        const stats = {
+            total: 0,
+            UNTESTED: 0,
+            SIZE_OK: 0,
+            SHOULD_COMPRESS: 0,
+            COMPRESSING: 0,
+            BYPASSED: 0,
+            FORCE_COMPRESS: 0,
+            ERROR: 0,
+            totalOriginalSize: sizeAgg._sum.originalSizeBytes ? Number(sizeAgg._sum.originalSizeBytes) : 0,
+            totalCompressedSize: sizeAgg._sum.compressedSizeBytes ? Number(sizeAgg._sum.compressedSizeBytes) : 0,
+            totalSpaceSaved: (savedAgg._sum.originalSizeBytes || 0n) - (savedAgg._sum.compressedSizeBytes || 0n) > 0n
+                ? Number((savedAgg._sum.originalSizeBytes || 0n) - (savedAgg._sum.compressedSizeBytes || 0n))
+                : 0
+        };
+
+        statusCounts.forEach((item: any) => {
+            if (item.status in stats) {
+                (stats as any)[item.status] = item._count.id;
+            }
+            stats.total += item._count.id;
+        });
+
+        res.json(stats);
+    } catch (err) {
+        console.error('Error fetching global stats:', err);
+        res.status(500).json({ error: 'Failed to fetch global stats' });
+    }
+});
+
+// --- Library-level stats for Libraries page ---
+app.get('/api/libraries/stats', async (req, res) => {
+    try {
+        const statusCounts = await prisma.video.groupBy({
+            by: ['libraryId', 'status'],
+            _count: { id: true }
+        });
+
+        const result: Record<string, any> = {};
+        const libraries = await prisma.library.findMany({ select: { id: true } });
+        for (const lib of libraries) {
+            result[lib.id] = {
+                total: 0,
+                UNTESTED: 0,
+                SIZE_OK: 0,
+                SHOULD_COMPRESS: 0,
+                COMPRESSING: 0,
+                BYPASSED: 0,
+                FORCE_COMPRESS: 0,
+                ERROR: 0
+            };
+        }
+
+        for (const item of statusCounts) {
+            const libStats = result[item.libraryId];
+            if (libStats && item.status in libStats) {
+                libStats[item.status] = item._count.id;
+            }
+            if (libStats) {
+                libStats.total += item._count.id;
+            }
+        }
+
+        res.json(result);
+    } catch (err) {
+        console.error('Error fetching library stats:', err);
+        res.status(500).json({ error: 'Failed to fetch library stats' });
     }
 });
 
@@ -232,11 +504,17 @@ app.get('/api/libraries/:id/stats', async (req, res) => {
     }
 });
 
-app.get('/api/fs/list', (req, res) => {
+// Filesystem browser — restricted to FS_ROOT (async)
+app.get('/api/fs/list', async (req, res) => {
     const dir = (req.query.path as string) || '/';
     try {
-        const targetPath = path.resolve(dir);
-        const files = fs.readdirSync(targetPath, { withFileTypes: true });
+        const root = path.resolve(FS_ROOT);
+        const targetPath = path.resolve(root, dir);
+        if (root !== '/' && !targetPath.startsWith(root + path.sep) && targetPath !== root) {
+            res.status(400).json({ error: 'Access denied: path outside allowed root' });
+            return;
+        }
+        const files = await fs.promises.readdir(targetPath, { withFileTypes: true });
         
         const result = files.map(file => ({
             name: file.name,
@@ -262,6 +540,240 @@ app.post('/api/libraries/:id/scan', async (req, res) => {
     }
 });
 
+// Re-run matcher for all UNTESTED/SHOULD_COMPRESS videos in a library
+app.post('/api/libraries/:id/match', async (req, res) => {
+    const { id } = req.params;
+    try {
+        const result = await matchLibraryVideos(id);
+        res.json(result);
+    } catch (err) {
+        console.error(`Error running matcher for library ${id}:`, err);
+        res.status(500).json({ error: 'Failed to run matcher' });
+    }
+});
+
+// --- Video override bulk (BYPASSED / FORCE_COMPRESS) ---
+app.post('/api/videos/override-bulk', async (req, res) => {
+    const { videoIds, status } = req.body;
+
+    if (!Array.isArray(videoIds) || videoIds.length === 0) {
+        res.status(400).json({ error: 'videoIds must be a non-empty array' });
+        return;
+    }
+    if (!['BYPASSED', 'FORCE_COMPRESS'].includes(status)) {
+        res.status(400).json({ error: 'Invalid status. Must be BYPASSED or FORCE_COMPRESS' });
+        return;
+    }
+
+    try {
+        const results = { updated: 0, enqueued: 0, errors: 0 };
+
+        for (const id of videoIds) {
+            try {
+                const video = await prisma.video.findUnique({ where: { id } });
+                if (!video) {
+                    results.errors++;
+                    continue;
+                }
+
+                const updateData: any = { status };
+                if (status === 'FORCE_COMPRESS' && !video.matchedProfileId) {
+                    const library = await prisma.library.findUnique({ where: { id: video.libraryId } });
+                    if (library) {
+                        const profileIds: string[] = JSON.parse(library.profileIds || '[]');
+                        if (profileIds.length > 0) {
+                            updateData.matchedProfileId = profileIds[0];
+                        }
+                    }
+                }
+
+                await prisma.video.update({ where: { id }, data: updateData });
+                results.updated++;
+
+                if (status === 'FORCE_COMPRESS') {
+                    try {
+                        await enqueueSingleVideo(id);
+                        results.enqueued++;
+                    } catch (err) {
+                        console.error(`Error enqueuing forced video ${id}:`, err);
+                    }
+                }
+            } catch (err) {
+                console.error(`Error overriding video ${id}:`, err);
+                results.errors++;
+            }
+        }
+
+        res.json(results);
+    } catch (err) {
+        console.error('Error in bulk override:', err);
+        res.status(500).json({ error: 'Failed to perform bulk override' });
+    }
+});
+
+// --- Video override single (BYPASSED / FORCE_COMPRESS) ---
+app.post('/api/videos/:id/override', async (req, res) => {
+    const { id } = req.params;
+    const { status } = req.body;
+
+    if (!['BYPASSED', 'FORCE_COMPRESS'].includes(status)) {
+        res.status(400).json({ error: 'Invalid status. Must be BYPASSED or FORCE_COMPRESS' });
+        return;
+    }
+
+    try {
+        const video = await prisma.video.findUnique({ where: { id } });
+        if (!video) {
+            res.status(404).json({ error: 'Video not found' });
+            return;
+        }
+
+        const updateData: any = { status };
+        if (status === 'FORCE_COMPRESS' && !video.matchedProfileId) {
+            const library = await prisma.library.findUnique({ where: { id: video.libraryId } });
+            if (library) {
+                const profileIds: string[] = JSON.parse(library.profileIds || '[]');
+                if (profileIds.length > 0) {
+                    updateData.matchedProfileId = profileIds[0];
+                }
+            }
+        }
+
+        await prisma.video.update({ where: { id }, data: updateData });
+
+        if (status === 'FORCE_COMPRESS') {
+            try {
+                await enqueueSingleVideo(id);
+            } catch (err) {
+                console.error(`Error enqueuing forced video ${id}:`, err);
+            }
+        }
+
+        res.json({ success: true, status });
+    } catch (err) {
+        console.error(`Error overriding video ${id}:`, err);
+        res.status(500).json({ error: 'Failed to override video status' });
+    }
+});
+
+// --- Encode queue management ---
+app.post('/api/encode/enqueue', async (req, res) => {
+    try {
+        const count = await enqueueVideosForEncoding();
+        res.json({ enqueued: count });
+    } catch (err) {
+        console.error('Error enqueueing videos:', err);
+        res.status(500).json({ error: 'Failed to enqueue videos' });
+    }
+});
+
+app.get('/api/jobs/status', async (req, res) => {
+    try {
+        const status = await getQueueStatus();
+        res.json(status);
+    } catch (err) {
+        console.error('Error fetching job status:', err);
+        res.status(500).json({ error: 'Failed to fetch job status' });
+    }
+});
+
+// --- Jobs detail: list active and recent jobs with video info (batch query) ---
+app.get('/api/jobs', async (req, res) => {
+    try {
+        const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 200);
+
+        const [active, waiting, delayed, completed, failed] = await Promise.all([
+            encodeQueue.getActive(),
+            encodeQueue.getWaiting(),
+            encodeQueue.getDelayed(),
+            encodeQueue.getCompleted(),
+            encodeQueue.getFailed(),
+        ]);
+
+        // Apply limit across all categories to bound memory usage
+        const allJobs = [
+            ...active.slice(0, limit),
+            ...waiting.slice(0, limit),
+            ...delayed.slice(0, limit),
+            ...completed.slice(0, limit),
+            ...failed.slice(0, limit),
+        ];
+
+        // Batch lookup: fetch all video details in a single query (avoids N+1)
+        const videoIds = allJobs.map(j => j.data.videoId).filter(Boolean);
+        const videos = await prisma.video.findMany({
+            where: { id: { in: videoIds } },
+            select: {
+                id: true,
+                filename: true,
+                absolutePath: true,
+                originalSizeBytes: true,
+                compressedSizeBytes: true,
+                status: true,
+                width: true,
+                height: true,
+                videoCodec: true,
+                libraryId: true,
+                library: { select: { name: true } },
+                matchedProfileId: true,
+                lastEncodeOutput: true,
+                encodeError: true,
+            },
+        });
+        const videoMap = new Map(videos.map(v => [v.id, v]));
+
+        // Build Sets for O(1) job state lookup
+        const activeIds = new Set(active.map(j => j.id));
+        const waitingIds = new Set(waiting.map(j => j.id));
+        const delayedIds = new Set(delayed.map(j => j.id));
+        const completedIds = new Set(completed.map(j => j.id));
+        const failedIds = new Set(failed.map(j => j.id));
+
+        const jobs = allJobs.map((job) => {
+            const videoId = job.data.videoId;
+            const v = videoMap.get(videoId);
+
+            let state: string;
+            if (activeIds.has(job.id)) state = 'active';
+            else if (waitingIds.has(job.id)) state = 'waiting';
+            else if (delayedIds.has(job.id)) state = 'delayed';
+            else if (completedIds.has(job.id)) state = 'completed';
+            else if (failedIds.has(job.id)) state = 'failed';
+            else state = 'unknown';
+
+            return {
+                jobId: job.id,
+                videoId,
+                state,
+                progress: job.progress || 0,
+                timestamp: job.timestamp,
+                processedOn: job.processedOn,
+                finishedOn: job.finishedOn,
+                failedReason: job.failedReason || null,
+                video: v ? {
+                    ...v,
+                    originalSizeBytes: serializeBigInt(v.originalSizeBytes),
+                    compressedSizeBytes: v.compressedSizeBytes ? serializeBigInt(v.compressedSizeBytes) : null,
+                } : null,
+            };
+        });
+
+        res.json({
+            counts: {
+                active: active.length,
+                waiting: waiting.length,
+                delayed: delayed.length,
+                completed: completed.length,
+                failed: failed.length,
+            },
+            jobs,
+        });
+    } catch (err) {
+        console.error('Error fetching jobs:', err);
+        res.status(500).json({ error: 'Failed to fetch jobs' });
+    }
+});
+
 const publicPath = path.resolve('/app/public');
 app.use(express.static(publicPath));
 
@@ -270,5 +782,5 @@ app.get('*', (req, res) => {
 });
 
 app.listen(PORT, () => {
-    console.log(`PEF Server listening on port ${PORT}`);
+    console.log(`PEH Server listening on port ${PORT}`);
 });

@@ -4,21 +4,26 @@ import {
   FolderOpen, 
   Minimize2,
   Menu,
-  X
+  X,
+  Wrench,
+  Activity
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useState } from 'react';
+import type { Page } from '@/App';
 
 interface LayoutProps {
   children: React.ReactNode;
-  currentPage: string;
-  onPageChange: (page: 'dashboard' | 'profiles' | 'libraries') => void;
+  currentPage: Page;
+  onPageChange: (page: Page) => void;
 }
 
 const navItems = [
   { id: 'dashboard', label: 'Tableau de bord', icon: Film },
-  { id: 'libraries', label: 'Libraries', icon: FolderOpen },
+  { id: 'libraries', label: 'Bibliothèques', icon: FolderOpen },
+  { id: 'encoding', label: 'Encodage', icon: Activity },
   { id: 'profiles', label: 'Profils de compression', icon: Minimize2 },
+  { id: 'settings', label: 'Paramètres', icon: Wrench },
 ] as const;
 
 export function Layout({ children, currentPage, onPageChange }: LayoutProps) {
@@ -39,7 +44,7 @@ export function Layout({ children, currentPage, onPageChange }: LayoutProps) {
               <div className="w-8 h-8 bg-gradient-to-br from-blue-500 to-purple-600 rounded-lg flex items-center justify-center">
                 <Minimize2 className="w-4 h-4 text-white" />
               </div>
-              <span className="font-semibold text-white">VideoCompress</span>
+              <span className="font-semibold text-white">Pouille Encoder Helper</span>
             </div>
           )}
           <Button
@@ -60,7 +65,7 @@ export function Layout({ children, currentPage, onPageChange }: LayoutProps) {
             return (
               <button
                 key={item.id}
-                onClick={() => onPageChange(item.id as 'dashboard' | 'profiles' | 'libraries')}
+                onClick={() => onPageChange(item.id)}
                 className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg transition-colors
                   ${isActive 
                     ? 'bg-blue-600/20 text-blue-400 border border-blue-600/30' 
@@ -98,7 +103,7 @@ export function Layout({ children, currentPage, onPageChange }: LayoutProps) {
         {/* Top Bar */}
         <header className="h-16 bg-slate-900/50 border-b border-slate-800 flex items-center justify-between px-6">
           <h1 className="text-xl font-semibold text-white">
-            {navItems.find(n => n.id === currentPage)?.label || 'VideoCompress'}
+            {navItems.find(n => n.id === currentPage)?.label || 'Pouille Encoder Helper'}
           </h1>
           <div className="flex items-center gap-4">
             <div className="text-sm text-slate-400">

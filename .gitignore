@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+venv/
+.venv/
+
+# Build output
+dist/
+build/
+out/
+target/
+
+# Cache and temp files
+__pycache__/
+.cache/
+*.pyc
+*.log
+.tmp/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Data (persistent volumes)
+data/

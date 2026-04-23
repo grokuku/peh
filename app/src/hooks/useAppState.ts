@@ -1,81 +1,73 @@
 import { useState, useCallback, useEffect } from 'react';
 import type { 
   CompressionProfile, 
-  Library, 
-  Video, 
-  CompressionJob
+  Library,
+  GlobalStats,
+  LibraryStats,
+  GlobalSettings
 } from '@/types';
 
-// On garde temporairement les profils mockés en mémoire pour ne pas casser 
-// l'interface de la page Profils en attendant de la connecter à la BDD.
-const mockProfiles: CompressionProfile[] =[
-  {
-    id: '1',
-    name: 'Films HD légers',
-    description: 'Compression pour films 1080p de moins de 2h',
-    maxDuration: 7200,
-    minResolution: 720,
-    maxResolution: 1080,
-    minSize: 2000,
-    targetResolution: 720,
-    targetBitrate: 2000,
-    targetCodec: 'h265',
-    crf: 23,
-    preset: 'medium',
-    audioBitrate: 128,
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  },
-  {
-    id: '2',
-    name: 'Séries TV',
-    description: 'Compression optimisée pour épisodes de série',
-    maxDuration: 3600,
-    minResolution: 480,
-    maxResolution: 1080,
-    minSize: 500,
-    targetResolution: 720,
-    targetBitrate: 1500,
-    targetCodec: 'h265',
-    crf: 24,
-    preset: 'fast',
-    audioBitrate: 96,
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  },
-  {
-    id: '3',
-    name: '4K Ultra',
-    description: 'Compression pour fichiers 4K très volumineux',
-    minResolution: 1440,
-    minSize: 5000,
-    targetResolution: 1080,
-    targetBitrate: 4000,
-    targetCodec: 'h265',
-    crf: 22,
-    preset: 'slow',
-    audioBitrate: 192,
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  },
-];
+const emptyDefault: Omit<CompressionProfile, 'id' | 'createdAt' | 'updatedAt'> = {
+  name: '',
+  description: '',
+  type: 'ENCODE',
+  noCrop: false,
+  cleanForceFlag: false,
+  noStreamsRename: false,
+  noFilterRemux: false,
+  noGrowthRemux: false,
+  noBackup: false,
+  forceEncode: false,
+};
+
+export { emptyDefault };
 
 export function useAppState() {
-  const [profiles, setProfiles] = useState<CompressionProfile[]>(mockProfiles);
+  const [profiles, setProfiles] = useState<CompressionProfile[]>([]);
   const [libraries, setLibraries] = useState<Library[]>([]);
+  const [error, setError] = useState<string | null>(null);
   
-  // La state des vidéos globales a été supprimée. 
-  // On garde une constante vide pour ne pas casser les props des composants parents
-  const videos: Video[] = [];
-  const [jobs, _setJobs] = useState<CompressionJob[]>([]);
+  const [globalStats, setGlobalStats] = useState<GlobalStats>({
+    total: 0,
+    UNTESTED: 0,
+    SIZE_OK: 0,
+    SHOULD_COMPRESS: 0,
+    COMPRESSING: 0,
+    BYPASSED: 0,
+    FORCE_COMPRESS: 0,
+    ERROR: 0,
+    totalOriginalSize: 0,
+    totalCompressedSize: 0,
+    totalSpaceSaved: 0
+  });
+  const [libraryStats, setLibraryStats] = useState<Record<string, LibraryStats>>({});
+  const [settings, setSettings] = useState<GlobalSettings | null>(null);
 
-  // --- FETCH DATA (Chargement depuis la BDD) ---
+  // --- FETCH DATA (Load from database) ---
   const fetchData = useCallback(async () => {
+    setError(null);
     try {
-      const libsRes = await fetch('/api/libraries');
-      if (libsRes.ok) setLibraries(await libsRes.json());
+      // Fetch all endpoints in parallel and parse JSON concurrently
+      const [libsRes, statsRes, libStatsRes, profilesRes, settingsRes] = await Promise.all([
+        fetch('/api/libraries').then(async r => r.ok ? { ok: true, data: await r.json() } : { ok: false, status: r.status }),
+        fetch('/api/stats').then(async r => r.ok ? { ok: true, data: await r.json() } : { ok: false, status: r.status }),
+        fetch('/api/libraries/stats').then(async r => r.ok ? { ok: true, data: await r.json() } : { ok: false, status: r.status }),
+        fetch('/api/profiles').then(async r => r.ok ? { ok: true, data: await r.json() } : { ok: false, status: r.status }),
+        fetch('/api/settings').then(async r => r.ok ? { ok: true, data: await r.json() } : { ok: false, status: r.status }),
+      ]);
+      if (!libsRes.ok) throw new Error(`Failed to load libraries: ${libsRes.status}`);
+      if (!statsRes.ok) throw new Error(`Failed to load stats: ${statsRes.status}`);
+      if (!libStatsRes.ok) throw new Error(`Failed to load library stats: ${libStatsRes.status}`);
+      if (!profilesRes.ok) throw new Error(`Failed to load profiles: ${profilesRes.status}`);
+      setLibraries(libsRes.data);
+      setGlobalStats(statsRes.data);
+      setLibraryStats(libStatsRes.data);
+      setProfiles(profilesRes.data);
+      setSettings(settingsRes.ok ? settingsRes.data : null);
     } catch (err) {
-      console.error('Erreur lors du chargement des données initiales', err);
+      const message = err instanceof Error ? err.message : 'Error loading initial data';
+      console.error(message, err);
+      setError(message);
     }
   }, []);
 
@@ -83,28 +75,57 @@ export function useAppState() {
     fetchData();
   }, [fetchData]);
 
-  // --- ACTIONS PROFILS (Restent locales pour le moment) ---
-  const addProfile = useCallback((profile: Omit<CompressionProfile, 'id' | 'createdAt' | 'updatedAt'>) => {
-    const newProfile: CompressionProfile = {
-      ...profile,
-      id: Date.now().toString(),
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    };
-    setProfiles(prev => [...prev, newProfile]);
-  },[]);
+  // --- PROFILE ACTIONS (Connected to database) ---
+  const addProfile = useCallback(async (profile: Omit<CompressionProfile, 'id' | 'createdAt' | 'updatedAt'>) => {
+    try {
+      const res = await fetch('/api/profiles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(profile),
+      });
+      if (!res.ok) throw new Error(`Failed to create profile: ${res.status}`);
+      const newProfile = await res.json();
+      setProfiles(prev => [...prev, newProfile]);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error adding profile';
+      console.error(message, err);
+      setError(message);
+      throw err;
+    }
+  }, []);
 
-  const updateProfile = useCallback((id: string, updates: Partial<CompressionProfile>) => {
-    setProfiles(prev => prev.map(p => 
-      p.id === id ? { ...p, ...updates, updatedAt: new Date() } : p
-    ));
-  },[]);
+  const updateProfile = useCallback(async (id: string, updates: Partial<CompressionProfile>) => {
+    try {
+      const res = await fetch(`/api/profiles/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updates),
+      });
+      if (!res.ok) throw new Error(`Failed to update profile: ${res.status}`);
+      const updatedProfile = await res.json();
+      setProfiles(prev => prev.map(p => p.id === id ? updatedProfile : p));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error updating profile';
+      console.error(message, err);
+      setError(message);
+      throw err;
+    }
+  }, []);
 
-  const deleteProfile = useCallback((id: string) => {
-    setProfiles(prev => prev.filter(p => p.id !== id));
-  },[]);
+  const deleteProfile = useCallback(async (id: string) => {
+    try {
+      const res = await fetch(`/api/profiles/${id}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error(`Failed to delete profile: ${res.status}`);
+      setProfiles(prev => prev.filter(p => p.id !== id));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error deleting profile';
+      console.error(message, err);
+      setError(message);
+      throw err;
+    }
+  }, []);
 
-  // --- ACTIONS LIBRARIES (Connectées à la BDD) ---
+  // --- LIBRARY ACTIONS (Connected to database) ---
   const addLibrary = useCallback(async (library: Omit<Library, 'id' | 'videoCount' | 'totalSize' | 'createdAt' | 'updatedAt'>) => {
     try {
       const res = await fetch('/api/libraries', {
@@ -112,14 +133,16 @@ export function useAppState() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(library),
       });
-      if (res.ok) {
-        const newLib = await res.json();
-        setLibraries(prev => [...prev, newLib]);
-      }
+      if (!res.ok) throw new Error(`Failed to create library: ${res.status}`);
+      const newLib = await res.json();
+      setLibraries(prev => [...prev, newLib]);
     } catch (err) {
-      console.error('Erreur lors de l\'ajout de la library', err);
+      const message = err instanceof Error ? err.message : 'Error adding library';
+      console.error(message, err);
+      setError(message);
+      throw err;
     }
-  },[]);
+  }, []);
 
   const updateLibrary = useCallback(async (id: string, updates: Partial<Library>) => {
     try {
@@ -128,51 +151,108 @@ export function useAppState() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
       });
-      if (res.ok) {
-        const updatedLib = await res.json();
-        setLibraries(prev => prev.map(l => l.id === id ? updatedLib : l));
-      }
+      if (!res.ok) throw new Error(`Failed to update library: ${res.status}`);
+      const updatedLib = await res.json();
+      setLibraries(prev => prev.map(l => l.id === id ? updatedLib : l));
     } catch (err) {
-      console.error('Erreur lors de la mise à jour de la library', err);
+      const message = err instanceof Error ? err.message : 'Error updating library';
+      console.error(message, err);
+      setError(message);
+      throw err;
     }
-  },[]);
+  }, []);
 
   const deleteLibrary = useCallback(async (id: string) => {
     try {
       const res = await fetch(`/api/libraries/${id}`, { method: 'DELETE' });
-      if (res.ok) {
-        setLibraries(prev => prev.filter(l => l.id !== id));
-      }
+      if (!res.ok) throw new Error(`Failed to delete library: ${res.status}`);
+      setLibraries(prev => prev.filter(l => l.id !== id));
     } catch (err) {
-      console.error('Erreur lors de la suppression de la library', err);
+      const message = err instanceof Error ? err.message : 'Error deleting library';
+      console.error(message, err);
+      setError(message);
+      throw err;
     }
-  },[]);
+  }, []);
 
   const scanLibrary = useCallback(async (id: string) => {
     try {
-      await fetch(`/api/libraries/${id}/scan`, { method: 'POST' });
+      const res = await fetch(`/api/libraries/${id}/scan`, { method: 'POST' });
+      if (!res.ok) throw new Error(`Failed to queue scan: ${res.status}`);
     } catch (err) {
-      console.error('Erreur lors de l\'envoi de la commande de scan', err);
+      const message = err instanceof Error ? err.message : 'Error sending scan command';
+      console.error(message, err);
+      setError(message);
     }
-  },[]);
+  }, []);
 
-  // --- ACTIONS VIDEOS (En attente des vraies routes backend) ---
-  const setVideoBypass = useCallback((videoIds: string[], bypass: boolean, reason?: string) => {
-    // TODO: Call API endpoint POST /api/videos/bypass
-    console.log(`Bypass ${bypass} requested for videos:`, videoIds, `Reason: ${reason}`);
-  },[]);
+  // --- VIDEO ACTIONS ---
+  const setVideoOverride = useCallback(async (videoId: string, status: 'BYPASSED' | 'FORCE_COMPRESS') => {
+    try {
+      const res = await fetch(`/api/videos/${videoId}/override`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      });
+      if (!res.ok) throw new Error(`Failed to override video: ${res.status}`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error overriding video';
+      console.error(message, err);
+      setError(message);
+    }
+  }, []);
 
-  const compressVideo = useCallback((videoId: string) => {
-    // TODO: Call API endpoint POST /api/videos/compress
-    console.log(`Compression requested for video:`, videoId);
-  },[]);
+  const setVideoOverrideBulk = useCallback(async (videoIds: string[], status: 'BYPASSED' | 'FORCE_COMPRESS') => {
+    try {
+      const res = await fetch('/api/videos/override-bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ videoIds, status }),
+      });
+      if (!res.ok) throw new Error(`Failed to bulk override: ${res.status}`);
+      return await res.json();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error bulk overriding videos';
+      console.error(message, err);
+      setError(message);
+      throw err;
+    }
+  }, []);
+
+  const enqueueEncoding = useCallback(async () => {
+    try {
+      const res = await fetch('/api/encode/enqueue', { method: 'POST' });
+      if (!res.ok) throw new Error(`Failed to enqueue: ${res.status}`);
+      const data = await res.json();
+      return data;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error enqueueing videos';
+      console.error(message, err);
+      setError(message);
+    }
+  }, []);
+
+  // --- SETTINGS ACTIONS ---
+  const updateSettings = useCallback(async (updates: Partial<GlobalSettings>) => {
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updates),
+      });
+      if (!res.ok) throw new Error(`Failed to update settings: ${res.status}`);
+      const updated = await res.json();
+      setSettings(updated);
+      return updated;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error updating settings';
+      console.error(message, err);
+      setError(message);
+      throw err;
+    }
+  }, []);
 
   // --- GETTERS ---
-  // Remplacé par une fonction qui renvoie un tableau vide pour ne pas casser le composant parent
-  const getVideosByLibrary = useCallback((_libraryId: string) => {
-    return[];
-  },[]);
-
   const getProfileById = useCallback((id: string) => {
     return profiles.find(p => p.id === id);
   }, [profiles]);
@@ -181,12 +261,17 @@ export function useAppState() {
     return libraries.find(l => l.id === id);
   }, [libraries]);
 
+  const clearError = useCallback(() => setError(null), []);
+
   return {
+    settings,
     // State
     profiles,
     libraries,
-    videos,
-    jobs,
+    globalStats,
+    libraryStats,
+    error,
+    clearError,
     // Profile actions
     addProfile,
     updateProfile,
@@ -197,10 +282,12 @@ export function useAppState() {
     deleteLibrary,
     scanLibrary,
     // Video actions
-    setVideoBypass,
-    compressVideo,
+    setVideoOverride,
+    setVideoOverrideBulk,
+    enqueueEncoding,
+    // Settings actions
+    updateSettings,
     // Getters
-    getVideosByLibrary,
     getProfileById,
     getLibraryById,
   };
