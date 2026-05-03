@@ -1,15 +1,9 @@
-import { exec, execFile } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 import fs from 'fs/promises';
 import { prisma } from '../config/prisma';
 
-const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
-
-// Shell-escape a string for safe interpolation into bash commands
-function shellEscape(str: string): string {
-    return str.replace(/'/g, "'\\''");
-}
 
 // Container name for Pouille Encoder (configurable via env)
 const POUILLE_CONTAINER = process.env.POUILLE_CONTAINER_NAME || 'Pouille-encoder';
@@ -118,12 +112,19 @@ async function preFlightCheck(videoId: string): Promise<{ currentSize: bigint; v
             // File no longer exists
             await prisma.video.update({
                 where: { id: videoId },
-                data: { status: 'ERROR' },
+                data: { status: 'ERROR', encodeError: `File not found: ${video.absolutePath}` },
             });
             throw new Error(`File not found: ${video.absolutePath}`);
         }
         throw err;
     }
+}
+
+/**
+ * Strip ANSI escape codes and carriage returns from TTY output.
+ */
+function stripAnsi(s: string): string {
+    return s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\r/g, '');
 }
 
 /**
@@ -167,13 +168,10 @@ export async function executeEncodeJob(videoId: string): Promise<void> {
 
     try {
         const { stdout: rawStdout, stderr: rawStderr } = await execFileAsync('docker', dockerArgs, { timeout: 24 * 60 * 60 * 1000 });
-        // Strip ANSI codes and carriage returns added by TTY allocation
-        const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\r/g, '');
         const stdout = stripAnsi(rawStdout);
         const stderr = stripAnsi(rawStderr);
         
         console.log(`[Encoder] Completed for ${video.filename}`);
-        // Log full Pouille Encoder output for diagnostics
         if (stdout) console.log(`[Encoder] stdout:\n${stdout.substring(0, 5000)}`);
         if (stderr) console.log(`[Encoder] stderr:\n${stderr.substring(0, 2000)}`);
 
@@ -212,27 +210,48 @@ export async function executeEncodeJob(videoId: string): Promise<void> {
 }
 
 /**
- * Get queue status (pending and active jobs count).
+ * Restore a video from its backup using Pouille Encoder's restore command.
+ * After restoring, the video status is reset to SIZE_OK with the original file size.
  */
-export async function getQueueStatus(): Promise<{
-    waiting: number;
-    active: number;
-    completed: number;
-    failed: number;
-}> {
-    // Import dynamically to avoid circular dependency with engine
-    const { Queue } = await import('bullmq');
-    const encodeQueue = new Queue('encode', {
-        connection: { host: process.env.REDIS_HOST || 'peh-redis', port: 6379 },
-    });
+export async function restoreVideo(videoId: string): Promise<{ originalPath: string; restored: boolean }> {
+    const video = await prisma.video.findUnique({ where: { id: videoId } });
+    if (!video) throw new Error(`Video ${videoId} not found`);
 
-    const [waiting, active, completed, failed] = await Promise.all([
-        encodeQueue.getWaitingCount(),
-        encodeQueue.getActiveCount(),
-        encodeQueue.getCompletedCount(),
-        encodeQueue.getFailedCount(),
-    ]);
+    const dockerArgs = ['exec', '-t', '-e', 'TERM=xterm', POUILLE_CONTAINER, 'restore', video.absolutePath];
 
-    await encodeQueue.close();
-    return { waiting, active, completed, failed };
+    console.log(`[Restore] Running: docker ${dockerArgs.join(' ')}`);
+
+    try {
+        const { stdout: rawStdout } = await execFileAsync('docker', dockerArgs, { timeout: 30 * 60 * 1000 });
+        const stdout = stripAnsi(rawStdout);
+
+        // After restore, get the new file size and update video status
+        const stat = await fs.stat(video.absolutePath);
+        const newSize = BigInt(stat.size);
+
+        await prisma.video.update({
+            where: { id: videoId },
+            data: {
+                status: 'SIZE_OK',
+                originalSizeBytes: newSize,
+                compressedSizeBytes: null,
+                encodeError: null,
+                lastEncodeOutput: null,
+            },
+        });
+
+        console.log(`[Restore] Restored ${video.filename}, new size: ${newSize.toString()} bytes`);
+        return { originalPath: video.absolutePath, restored: true };
+    } catch (err: any) {
+        console.error(`[Restore] Failed for ${video.filename}:`, err.message);
+
+        await prisma.video.update({
+            where: { id: videoId },
+            data: {
+                encodeError: `Restore failed: ${err.message?.substring(0, 2000) || 'Unknown error'}`,
+            },
+        });
+
+        throw err;
+    }
 }

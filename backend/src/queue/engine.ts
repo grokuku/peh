@@ -126,4 +126,24 @@ export async function enqueueSingleVideo(videoId: string): Promise<void> {
     await encodeQueue.add('encode-video', { videoId }, { jobId });
 }
 
+/**
+ * Get queue status (pending and active jobs count).
+ * Reuses the existing encodeQueue instance — no ephemeral connections.
+ */
+export async function getQueueStatus(): Promise<{
+    waiting: number;
+    active: number;
+    completed: number;
+    failed: number;
+}> {
+    const [waiting, active, completed, failed] = await Promise.all([
+        encodeQueue.getWaitingCount(),
+        encodeQueue.getActiveCount(),
+        encodeQueue.getCompletedCount(),
+        encodeQueue.getFailedCount(),
+    ]);
+
+    return { waiting, active, completed, failed };
+}
+
 console.log('[Engine] Encode queue and worker initialized');

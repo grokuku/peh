@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { AlertCircle, X } from 'lucide-react';
+import { Toaster, toast } from 'sonner';
 import { Layout } from '@/components/Layout';
 import { Dashboard } from '@/components/pages/Dashboard';
 import { Profiles } from '@/components/pages/Profiles';
@@ -33,6 +34,9 @@ function App() {
     scanLibrary,
     setVideoOverride,
     setVideoOverrideBulk,
+    deleteVideo,
+    retryVideo,
+    restoreVideo,
     enqueueEncoding,
     getLibraryById,
     updateSettings,
@@ -114,6 +118,9 @@ function App() {
             onBack={handleBackFromLibrary}
             onSetOverride={setVideoOverride}
             onSetOverrideBulk={setVideoOverrideBulk}
+            onDeleteVideo={deleteVideo}
+            onRetryVideo={retryVideo}
+            onRestoreVideo={restoreVideo}
           />
         );
       }
@@ -125,6 +132,7 @@ function App() {
 
   return (
     <Layout currentPage={currentPage} onPageChange={setCurrentPage}>
+      <Toaster richColors position="top-right" />
       {error && (
         <div className="fixed top-4 right-4 z-50 flex items-center gap-2 bg-red-500/10 border border-red-500/20 text-red-400 px-4 py-3 rounded-lg shadow-lg max-w-md">
           <AlertCircle className="w-5 h-5 shrink-0" />

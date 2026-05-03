@@ -1,11 +1,12 @@
 import express from 'express';
+import cors from 'cors';
 import path from 'path';
 import fs from 'fs';
-import { Queue } from 'bullmq';
+import { z } from 'zod';
 import { prisma } from './config/prisma';
-import { setEncodeConcurrency, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue } from './queue/engine';
+import { setEncodeConcurrency, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue, getQueueStatus } from './queue/engine';
 import { matchLibraryVideos } from './services/matcher';
-import { getQueueStatus } from './services/docker';
+import { restoreVideo } from './services/docker';
 
 import './queue/worker';
 import './queue/engine';
@@ -34,6 +35,81 @@ function parseProfileIds(raw: string): string[] {
     }
 }
 
+// ========== Zod Validation Schemas ==========
+
+const profileCreateSchema = z.object({
+    name: z.string().min(1, 'Le nom est requis').trim(),
+    description: z.string().nullable().optional(),
+    type: z.enum(['ENCODE', 'REMUX']).default('ENCODE'),
+    minDuration: z.number().int().positive().nullable().optional(),
+    maxDuration: z.number().int().positive().nullable().optional(),
+    minResolution: z.number().int().positive().nullable().optional(),
+    maxResolution: z.number().int().positive().nullable().optional(),
+    minSize: z.number().int().positive().nullable().optional(),
+    maxSize: z.number().int().positive().nullable().optional(),
+    encoder: z.string().nullable().optional(),
+    container: z.string().nullable().optional(),
+    videoCQ: z.number().int().min(10).max(51).nullable().optional(),
+    videoMaxRate: z.number().int().positive().nullable().optional(),
+    noCrop: z.boolean().default(false),
+    defaultLanguage: z.string().nullable().optional(),
+    unknownLanguage: z.string().nullable().optional(),
+    originalLanguage: z.string().nullable().optional(),
+    audioFilter: z.string().nullable().optional(),
+    textFilter: z.string().nullable().optional(),
+    cleanForceFlag: z.boolean().default(false),
+    noStreamsRename: z.boolean().default(false),
+    brBracket: z.string().nullable().optional(),
+    tagFilter: z.string().nullable().optional(),
+    maxGrowthRatio: z.number().int().positive().nullable().optional(),
+    noFilterRemux: z.boolean().default(false),
+    noGrowthRemux: z.boolean().default(false),
+    threads: z.number().int().min(1).max(32).nullable().optional(),
+    noBackup: z.boolean().default(false),
+    backupDir: z.string().nullable().optional(),
+    tmpDir: z.string().nullable().optional(),
+    forceEncode: z.boolean().default(false),
+});
+
+const profileUpdateSchema = profileCreateSchema.partial();
+
+const libraryCreateSchema = z.object({
+    name: z.string().min(1, 'Le nom est requis').trim(),
+    path: z.string().min(1, 'Le chemin est requis').trim(),
+    description: z.string().nullable().optional(),
+    autoScan: z.boolean().default(false),
+    scanInterval: z.number().int().positive().default(60),
+    profileIds: z.array(z.string()).default([]),
+});
+
+const libraryUpdateSchema = z.object({
+    name: z.string().min(1).trim().optional(),
+    path: z.string().min(1).trim().optional(),
+    description: z.string().nullable().optional(),
+    autoScan: z.boolean().optional(),
+    scanInterval: z.number().int().positive().optional(),
+    profileIds: z.array(z.string()).optional(),
+});
+
+const settingsUpdateSchema = z.object({
+    maxConcurrentJobs: z.number().int().min(1).max(16).optional(),
+    maxJobsPerHour: z.number().int().min(0).max(1000).optional(),
+    scheduleWindow: z.object({
+        enabled: z.boolean(),
+        startTime: z.string().regex(/^\d{2}:\d{2}$/, 'Format HH:MM requis'),
+        endTime: z.string().regex(/^\d{2}:\d{2}$/, 'Format HH:MM requis'),
+    }).optional(),
+});
+
+const videoOverrideSchema = z.object({
+    status: z.enum(['BYPASSED', 'FORCE_COMPRESS']),
+});
+
+const videoOverrideBulkSchema = z.object({
+    videoIds: z.array(z.string()).min(1, 'Au moins une vidéo requise'),
+    status: z.enum(['BYPASSED', 'FORCE_COMPRESS']),
+});
+
 // Validate that a given path resolves inside the allowed FS_ROOT
 function isPathWithinRoot(userPath: string): boolean {
     const root = path.resolve(FS_ROOT);
@@ -46,9 +122,8 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const FS_ROOT = process.env.FS_ROOT || '/';
 
-const scanQueue = new Queue('library-scan', { 
-    connection: { host: process.env.REDIS_HOST || 'peh-redis', port: 6379 } 
-});
+// CORS middleware (needed for dev mode where frontend runs on a different port)
+app.use(cors());
 
 app.use(express.json());
 
@@ -86,44 +161,28 @@ app.get('/api/settings', async (req, res) => {
 
 app.put('/api/settings', async (req, res) => {
     try {
+        const parsed = settingsUpdateSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({ error: 'Validation failed', details: parsed.error.errors });
+            return;
+        }
+        const data = parsed.data;
         const current = await getOrCreateSettings();
-        const { maxConcurrentJobs, maxJobsPerHour, scheduleWindow } = req.body;
+        const updateData: any = {};
 
-        const data: any = {};
-        if (maxConcurrentJobs !== undefined) {
-            const val = parseInt(maxConcurrentJobs, 10);
-            if (isNaN(val) || val < 1 || val > 16) {
-                res.status(400).json({ error: 'maxConcurrentJobs must be between 1 and 16' });
-                return;
-            }
-            data.maxConcurrentJobs = val;
+        if (data.maxConcurrentJobs !== undefined) {
+            updateData.maxConcurrentJobs = data.maxConcurrentJobs;
         }
-        if (maxJobsPerHour !== undefined) {
-            const val = parseInt(maxJobsPerHour, 10);
-            if (isNaN(val) || val < 0 || val > 1000) {
-                res.status(400).json({ error: 'maxJobsPerHour must be between 0 and 1000' });
-                return;
-            }
-            data.maxJobsPerHour = val;
+        if (data.maxJobsPerHour !== undefined) {
+            updateData.maxJobsPerHour = data.maxJobsPerHour;
         }
-        if (scheduleWindow !== undefined) {
-            if (
-                typeof scheduleWindow !== 'object' || scheduleWindow === null ||
-                typeof scheduleWindow.enabled !== 'boolean' ||
-                typeof scheduleWindow.startTime !== 'string' ||
-                typeof scheduleWindow.endTime !== 'string' ||
-                !/^\d{2}:\d{2}$/.test(scheduleWindow.startTime) ||
-                !/^\d{2}:\d{2}$/.test(scheduleWindow.endTime)
-            ) {
-                res.status(400).json({ error: 'Invalid scheduleWindow: must have enabled (boolean), startTime and endTime (HH:MM)' });
-                return;
-            }
-            data.scheduleWindow = JSON.stringify(scheduleWindow);
+        if (data.scheduleWindow !== undefined) {
+            updateData.scheduleWindow = JSON.stringify(data.scheduleWindow);
         }
 
         const updated = await prisma.globalSettings.update({
             where: { id: current.id },
-            data,
+            data: updateData,
         });
 
         if (data.maxConcurrentJobs !== undefined) {
@@ -159,17 +218,12 @@ app.get('/api/profiles', async (req, res) => {
 
 app.post('/api/profiles', async (req, res) => {
     try {
-        const { name, type, description } = req.body;
-        if (!name || typeof name !== 'string' || name.trim().length === 0) {
-            res.status(400).json({ error: 'Profile name is required' });
+        const parsed = profileCreateSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({ error: 'Validation failed', details: parsed.error.errors });
             return;
         }
-        const data = {
-            ...req.body,
-            name: name.trim(),
-            type: type || 'ENCODE',
-        };
-        const profile = await prisma.compressionProfile.create({ data });
+        const profile = await prisma.compressionProfile.create({ data: parsed.data });
         res.json(profile);
     } catch (err) {
         console.error('Error creating profile:', err);
@@ -179,11 +233,15 @@ app.post('/api/profiles', async (req, res) => {
 
 app.put('/api/profiles/:id', async (req, res) => {
     try {
+        const parsed = profileUpdateSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({ error: 'Validation failed', details: parsed.error.errors });
+            return;
+        }
         const { id } = req.params;
-        const data = req.body;
         const profile = await prisma.compressionProfile.update({
             where: { id },
-            data
+            data: parsed.data,
         });
         res.json(profile);
     } catch (err) {
@@ -237,19 +295,24 @@ app.get('/api/libraries', async (req, res) => {
 
 app.post('/api/libraries', async (req, res) => {
     try {
-        const { name, path: libPath, description, autoScan, scanInterval, profileIds } = req.body;
-        if (!isPathWithinRoot(libPath)) {
+        const parsed = libraryCreateSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({ error: 'Validation failed', details: parsed.error.errors });
+            return;
+        }
+        const data = parsed.data;
+        if (!isPathWithinRoot(data.path)) {
             res.status(400).json({ error: 'Library path is outside the allowed root directory' });
             return;
         }
         const lib = await prisma.library.create({
             data: {
-                name,
-                path: libPath,
-                description,
-                autoScan: Boolean(autoScan),
-                scanInterval: scanInterval || 60,
-                profileIds: JSON.stringify(profileIds || [])
+                name: data.name,
+                path: data.path,
+                description: data.description,
+                autoScan: data.autoScan,
+                scanInterval: data.scanInterval,
+                profileIds: JSON.stringify(data.profileIds),
             }
         });
         res.json({ ...lib, profileIds: parseProfileIds(lib.profileIds), videoCount: 0, totalSize: '0' });
@@ -261,22 +324,27 @@ app.post('/api/libraries', async (req, res) => {
 
 app.put('/api/libraries/:id', async (req, res) => {
     try {
+        const parsed = libraryUpdateSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({ error: 'Validation failed', details: parsed.error.errors });
+            return;
+        }
         const { id } = req.params;
-        const { name, path: libPath, description, autoScan, scanInterval, profileIds } = req.body;
-        if (libPath !== undefined && !isPathWithinRoot(libPath)) {
+        const data = parsed.data;
+        if (data.path !== undefined && !isPathWithinRoot(data.path)) {
             res.status(400).json({ error: 'Library path is outside the allowed root directory' });
             return;
         }
+        const updateData: any = { ...data };
+        if (data.profileIds !== undefined) {
+            updateData.profileIds = JSON.stringify(data.profileIds);
+        }
+        if (data.description === null) {
+            updateData.description = null;
+        }
         const lib = await prisma.library.update({
             where: { id },
-            data: {
-                name,
-                path: libPath,
-                description,
-                autoScan: Boolean(autoScan),
-                scanInterval,
-                profileIds: JSON.stringify(profileIds || [])
-            }
+            data: updateData,
         });
         res.json({ ...lib, profileIds: parseProfileIds(lib.profileIds) });
     } catch (err) {
@@ -367,6 +435,82 @@ app.get('/api/libraries/:id/videos', async (req, res) => {
     }
 });
 
+// --- Video Actions ---
+
+// Delete a video from the database
+app.delete('/api/videos/:id', async (req, res) => {
+    try {
+        const { id } = req.params;
+        const video = await prisma.video.findUnique({ where: { id } });
+        if (!video) {
+            res.status(404).json({ error: 'Video not found' });
+            return;
+        }
+        // Also remove any pending encode job
+        try {
+            await encodeQueue.remove(`encode-${id}`);
+        } catch (e) {
+            // Job may not exist, ignore
+        }
+        await prisma.video.delete({ where: { id } });
+        res.json({ success: true });
+    } catch (err) {
+        console.error('Error deleting video:', err);
+        res.status(500).json({ error: 'Failed to delete video' });
+    }
+});
+
+// Retry a video in ERROR state — resets to UNTESTED so it gets rescanned
+app.post('/api/videos/:id/retry', async (req, res) => {
+    try {
+        const { id } = req.params;
+        const video = await prisma.video.findUnique({ where: { id } });
+        if (!video) {
+            res.status(404).json({ error: 'Video not found' });
+            return;
+        }
+        if (video.status !== 'ERROR') {
+            res.status(400).json({ error: 'Can only retry videos in ERROR state' });
+            return;
+        }
+        await prisma.video.update({
+            where: { id },
+            data: {
+                status: 'UNTESTED',
+                encodeError: null,
+                matchedProfileId: null,
+            },
+        });
+        // Re-run matcher for this video's library
+        await matchLibraryVideos(video.libraryId);
+        res.json({ success: true, status: 'UNTESTED' });
+    } catch (err) {
+        console.error('Error retrying video:', err);
+        res.status(500).json({ error: 'Failed to retry video' });
+    }
+});
+
+// Restore a video from its Pouille Encoder backup
+app.post('/api/videos/:id/restore', async (req, res) => {
+    try {
+        const { id } = req.params;
+        const video = await prisma.video.findUnique({ where: { id } });
+        if (!video) {
+            res.status(404).json({ error: 'Video not found' });
+            return;
+        }
+        if (!video.compressedSizeBytes) {
+            res.status(400).json({ error: 'Video has not been compressed, nothing to restore' });
+            return;
+        }
+        const result = await restoreVideo(id);
+        res.json({ success: true, ...result });
+    } catch (err) {
+        console.error('Error restoring video:', err);
+        res.status(500).json({ error: 'Failed to restore video' });
+    }
+});
+
 // --- Global Stats API ---
 app.get('/api/stats', async (req, res) => {
     try {
@@ -418,7 +562,7 @@ app.get('/api/stats', async (req, res) => {
         res.json(stats);
     } catch (err) {
         console.error('Error fetching global stats:', err);
-        res.status(500).json({ error: 'Failed to fetch global stats' });
+        res.status(500).json({ error: 'Failed to fetch stats' });
     }
 });
 
@@ -532,7 +676,12 @@ app.get('/api/fs/list', async (req, res) => {
 app.post('/api/libraries/:id/scan', async (req, res) => {
     const { id } = req.params;
     try {
-        await scanQueue.add('scan-library', { libraryId: id });
+        const scanQueue = (await import('bullmq')).Queue;
+        const q = new scanQueue('library-scan', { 
+            connection: { host: process.env.REDIS_HOST || 'peh-redis', port: 6379 } 
+        });
+        await q.add('scan-library', { libraryId: id });
+        await q.close();
         res.json({ status: 'queued', message: 'Scan job added to queue' });
     } catch (err) {
         console.error(`Error queuing scan for library ${id}:`, err);
@@ -554,16 +703,12 @@ app.post('/api/libraries/:id/match', async (req, res) => {
 
 // --- Video override bulk (BYPASSED / FORCE_COMPRESS) ---
 app.post('/api/videos/override-bulk', async (req, res) => {
-    const { videoIds, status } = req.body;
-
-    if (!Array.isArray(videoIds) || videoIds.length === 0) {
-        res.status(400).json({ error: 'videoIds must be a non-empty array' });
+    const parsed = videoOverrideBulkSchema.safeParse(req.body);
+    if (!parsed.success) {
+        res.status(400).json({ error: 'Validation failed', details: parsed.error.errors });
         return;
     }
-    if (!['BYPASSED', 'FORCE_COMPRESS'].includes(status)) {
-        res.status(400).json({ error: 'Invalid status. Must be BYPASSED or FORCE_COMPRESS' });
-        return;
-    }
+    const { videoIds, status } = parsed.data;
 
     try {
         const results = { updated: 0, enqueued: 0, errors: 0 };
@@ -613,13 +758,13 @@ app.post('/api/videos/override-bulk', async (req, res) => {
 
 // --- Video override single (BYPASSED / FORCE_COMPRESS) ---
 app.post('/api/videos/:id/override', async (req, res) => {
-    const { id } = req.params;
-    const { status } = req.body;
-
-    if (!['BYPASSED', 'FORCE_COMPRESS'].includes(status)) {
-        res.status(400).json({ error: 'Invalid status. Must be BYPASSED or FORCE_COMPRESS' });
+    const parsed = videoOverrideSchema.safeParse(req.body);
+    if (!parsed.success) {
+        res.status(400).json({ error: 'Validation failed', details: parsed.error.errors });
         return;
     }
+    const { id } = req.params;
+    const { status } = parsed.data;
 
     try {
         const video = await prisma.video.findUnique({ where: { id } });

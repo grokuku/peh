@@ -7,12 +7,13 @@ services:
     ports:
       - "3000:3000"
     environment:
-      # Absolute path to prevent SQLite directory resolution errors
+      # Database URL for SQLite (used by Prisma 7 client + config)
       - DATABASE_URL=file:/app/data/peh.db
       - REDIS_HOST=peh-redis
       - REDIS_PORT=6379
-      - NODE_ENV=development
+      - NODE_ENV=production
       - POUILLE_CONTAINER_NAME=Pouille-encoder
+      - FS_ROOT=/video
     volumes:
       # Persist database and app data in ./data/app
       - ./data/app:/app/data

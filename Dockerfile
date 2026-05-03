@@ -1,7 +1,7 @@
 # ==========================================
 # STAGE 1 : Build du Frontend (React)
 # ==========================================
-FROM node:20 AS frontend-builder
+FROM node:22 AS frontend-builder
 WORKDIR /app/frontend
 
 COPY app/package*.json ./
@@ -13,7 +13,7 @@ RUN npm run build
 # ==========================================
 # STAGE 2 : Build du Backend (Node)
 # ==========================================
-FROM node:20 AS backend-builder
+FROM node:22 AS backend-builder
 WORKDIR /app/backend
 
 COPY backend/package*.json ./
@@ -27,7 +27,7 @@ RUN npm run build
 # ==========================================
 # STAGE 3 : Image Finale (Production)
 # ==========================================
-FROM node:20-slim
+FROM node:22-slim
 WORKDIR /app
 
 # Install FFmpeg, OpenSSL, and Docker CLI to allow communication with Pouille-encoder
@@ -40,6 +40,7 @@ COPY --from=backend-builder /app/backend/dist ./dist
 COPY --from=backend-builder /app/backend/node_modules/.prisma ./node_modules/.prisma
 COPY --from=backend-builder /app/backend/node_modules/@prisma/client ./node_modules/@prisma/client
 COPY --from=backend-builder /app/backend/prisma ./prisma
+COPY --from=backend-builder /app/backend/prisma.config.ts ./prisma.config.ts
 
 COPY --from=frontend-builder /app/frontend/dist ./public
 

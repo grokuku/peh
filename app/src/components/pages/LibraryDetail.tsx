@@ -2,7 +2,8 @@ import { useState, useEffect, useCallback } from 'react';
 import { 
   ArrowLeft, Film, Clock, Monitor, CheckCircle, XCircle, AlertCircle,
   Loader2, Ban, Play, Search, Filter, MoreHorizontal, Settings,
-  ArrowUpDown, ArrowUp, ArrowDown, ChevronLeft, ChevronRight
+  ArrowUpDown, ArrowUp, ArrowDown, ChevronLeft, ChevronRight,
+  RotateCcw, Undo2, Trash2
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
@@ -12,7 +13,7 @@ import { formatSize } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import type { Library, CompressionProfile } from '@/types';
@@ -22,7 +23,10 @@ interface LibraryDetailProps {
   profiles: CompressionProfile[];
   onBack: () => void;
   onSetOverride: (videoId: string, status: 'BYPASSED' | 'FORCE_COMPRESS') => Promise<void>;
-  onSetOverrideBulk: (videoIds: string[], status: 'BYPASSED' | 'FORCE_COMPRESS') => Promise<void>;
+  onSetOverrideBulk: (videoIds: string[], status: 'BYPASSED' | 'FORCE_COMPRESS') => Promise<any>;
+  onDeleteVideo: (videoId: string) => Promise<void>;
+  onRetryVideo: (videoId: string) => Promise<void>;
+  onRestoreVideo: (videoId: string) => Promise<void>;
 }
 
 export function LibraryDetail({ 
@@ -30,7 +34,10 @@ export function LibraryDetail({
   profiles, 
   onBack, 
   onSetOverride,
-  onSetOverrideBulk
+  onSetOverrideBulk,
+  onDeleteVideo,
+  onRetryVideo,
+  onRestoreVideo
 }: LibraryDetailProps) {
   // Data State
   const [serverVideos, setServerVideos] = useState<any[]>([]);
@@ -41,13 +48,13 @@ export function LibraryDetail({
   const [page, setPage] = useState(1);
   const [limit] = useState(50);
   const [totalVideos, setTotalVideos] = useState(0);
-  const[totalPages, setTotalPages] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
   const [sortBy, setSortBy] = useState('filename');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
 
   // Filters State
   const [searchQuery, setSearchQuery] = useState('');
-  const[statusFilter, setStatusFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
   const [codecFilter, setCodecFilter] = useState('all');
   const [compressedFilter, setCompressedFilter] = useState('all');
 
@@ -61,8 +68,8 @@ export function LibraryDetail({
 
   // Selection State
   const [selectedVideos, setSelectedVideos] = useState<Set<string>>(new Set());
-  const[isBypassDialogOpen, setIsBypassDialogOpen] = useState(false);
-  const[bypassReason, setBypassReason] = useState('');
+  const [isBypassDialogOpen, setIsBypassDialogOpen] = useState(false);
+  const [bypassReason, setBypassReason] = useState('');
 
   const fetchStats = useCallback(async () => {
     try {
@@ -81,7 +88,7 @@ export function LibraryDetail({
     } catch (e) {
       console.error('Failed to fetch stats', e);
     }
-  },[library.id]);
+  }, [library.id]);
 
   const fetchVideos = useCallback(async () => {
     setIsLoading(true);
@@ -109,7 +116,7 @@ export function LibraryDetail({
     } finally {
       setIsLoading(false);
     }
-  },[library.id, page, limit, sortBy, sortOrder, debouncedSearch, statusFilter, codecFilter, compressedFilter]);
+  }, [library.id, page, limit, sortBy, sortOrder, debouncedSearch, statusFilter, codecFilter, compressedFilter]);
 
   useEffect(() => {
     fetchStats();
@@ -118,6 +125,12 @@ export function LibraryDetail({
   useEffect(() => {
     fetchVideos();
   }, [fetchVideos]);
+
+  // Refresh stats periodically
+  useEffect(() => {
+    const interval = setInterval(fetchStats, 10000);
+    return () => clearInterval(interval);
+  }, [fetchStats]);
 
   // Handlers
   const handleSort = (field: string) => {
@@ -379,6 +392,16 @@ export function LibraryDetail({
                             <Button variant="ghost" size="icon" className="text-slate-400"><MoreHorizontal className="w-4 h-4" /></Button>
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end" className="bg-slate-800 border-slate-700">
+                            {video.status === 'ERROR' && (
+                              <DropdownMenuItem onClick={() => handleActionAndRefresh(() => onRetryVideo(video.id))}>
+                                <RotateCcw className="w-4 h-4 mr-2" /> Réessayer
+                              </DropdownMenuItem>
+                            )}
+                            {video.compressedSizeBytes && video.status === 'SIZE_OK' && (
+                              <DropdownMenuItem onClick={() => handleActionAndRefresh(() => onRestoreVideo(video.id))}>
+                                <Undo2 className="w-4 h-4 mr-2" /> Restaurer la sauvegarde
+                              </DropdownMenuItem>
+                            )}
                             {(video.status === 'SHOULD_COMPRESS' || video.status === 'UNTESTED') && (
                               <DropdownMenuItem onClick={() => handleActionAndRefresh(() => onSetOverride(video.id, 'FORCE_COMPRESS'))}>
                                 <Play className="w-4 h-4 mr-2" /> Forcer l'encodage
@@ -393,6 +416,13 @@ export function LibraryDetail({
                                 <CheckCircle className="w-4 h-4 mr-2" /> Réinclure
                               </DropdownMenuItem>
                             )}
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem 
+                              onClick={() => handleActionAndRefresh(() => onDeleteVideo(video.id))}
+                              className="text-red-400 focus:text-red-300"
+                            >
+                              <Trash2 className="w-4 h-4 mr-2" /> Supprimer
+                            </DropdownMenuItem>
                           </DropdownMenuContent>
                         </DropdownMenu>
                       </TableCell>
@@ -437,7 +467,7 @@ export function LibraryDetail({
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setIsBypassDialogOpen(false)}>Annuler</Button>
-            <Button onClick={() => handleActionAndRefresh(() => onSetOverrideBulk([...selectedVideos], 'BYPASSED').then(() => { setIsBypassDialogOpen(false); setSelectedVideos(new Set()); setBypassReason(''); }))} variant="secondary">
+            <Button onClick={() => handleActionAndRefresh(async () => { await onSetOverrideBulk([...selectedVideos], 'BYPASSED'); setIsBypassDialogOpen(false); setSelectedVideos(new Set()); setBypassReason(''); })} variant="secondary">
               <Ban className="w-4 h-4 mr-2" /> Confirmer
             </Button>
           </DialogFooter>

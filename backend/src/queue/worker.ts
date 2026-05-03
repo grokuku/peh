@@ -3,21 +3,15 @@ import { prisma } from '../config/prisma';
 import fs from 'fs/promises';
 import { constants } from 'fs';
 import path from 'path';
-import { exec, execFile } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { XMLParser } from 'fast-xml-parser';
 import { matchLibraryVideos } from '../services/matcher';
 
-const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
-
-// Shell-escape a string for safe interpolation into bash commands
-function shellEscape(str: string): string {
-    return str.replace(/'/g, "'\\''");
-}
 const xmlParser = new XMLParser();
 
-const SUPPORTED_EXTENSIONS =['.mkv', '.mp4', '.mov', '.avi', '.m2ts'];
+const SUPPORTED_EXTENSIONS = ['.mkv', '.mp4', '.mov', '.avi', '.m2ts'];
 
 async function fileExists(filePath: string): Promise<boolean> {
     try {
@@ -29,7 +23,7 @@ async function fileExists(filePath: string): Promise<boolean> {
 }
 
 async function walkDir(dir: string): Promise<string[]> {
-    let results: string[] =[];
+    let results: string[] = [];
     const list = await fs.readdir(dir, { withFileTypes: true });
     
     for (const file of list) {
@@ -54,19 +48,60 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
         const library = await prisma.library.findUnique({ where: { id: libraryId } });
         if (!library) throw new Error(`Library with id ${libraryId} not found`);
 
+        // === OPTIMIZATION: Batch fetch all existing videos for this library ===
+        const existingVideos = await prisma.video.findMany({
+            where: { libraryId: library.id },
+            select: { id: true, absolutePath: true, originalSizeBytes: true },
+        });
+        const existingMap = new Map(existingVideos.map(v => [v.absolutePath, v]));
+
         const videoFiles = await walkDir(library.path);
-        console.log(`[Worker] Found ${videoFiles.length} video files.`);
+        console.log(`[Worker] Found ${videoFiles.length} video files (${existingMap.size} already known).`);
 
         let newCount = 0;
+        let updatedCount = 0;
 
         for (const filePath of videoFiles) {
-            const existingVideo = await prisma.video.findUnique({
-                where: { absolutePath: filePath }
-            });
+            const existing = existingMap.get(filePath);
 
-            if (existingVideo) continue; // Skip if already in DB
+            // Get current file stats
+            let stats;
+            try {
+                stats = await fs.stat(filePath);
+            } catch (err: any) {
+                if (err.code === 'ENOENT') continue; // File disappeared between walk and stat
+                throw err;
+            }
 
-            const stats = await fs.stat(filePath);
+            if (existing) {
+                // Check if file size has changed (indicates modification)
+                if (BigInt(stats.size) !== existing.originalSizeBytes) {
+                    await prisma.video.update({
+                        where: { id: existing.id },
+                        data: {
+                            originalSizeBytes: BigInt(stats.size),
+                            status: 'UNTESTED',
+                            // Clear previous deep metadata since file changed
+                            duration: null,
+                            width: null,
+                            height: null,
+                            bitrate: null,
+                            videoCodec: null,
+                            audioCodecs: null,
+                            compressedSizeBytes: null,
+                            matchedProfileId: null,
+                            encodeError: null,
+                            lastEncodeOutput: null,
+                        },
+                    });
+                    updatedCount++;
+                    console.log(`[Worker] File changed, resetting: ${filePath}`);
+                }
+                // Skip files that are unchanged
+                continue;
+            }
+
+            // === New file: process metadata ===
             const fileDir = path.dirname(filePath);
             const fileNameNoExt = path.parse(filePath).name;
             
@@ -147,10 +182,13 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
             }
 
             // 4. Pouille Encoder Stats (Compression status)
+            const pouilleContainer = process.env.POUILLE_CONTAINER_NAME || 'Pouille-encoder';
             try {
-                const pouilleContainer = process.env.POUILLE_CONTAINER_NAME || 'Pouille-encoder';
-                const { stdout: rawStdout } = await execAsync(`docker exec -t -e TERM=xterm ${shellEscape(pouilleContainer)} stats '${shellEscape(filePath)}'`);
-                // Strip ANSI codes and carriage returns added by TTY allocation
+                const { stdout: rawStdout } = await execFileAsync('docker', [
+                    'exec', '-t', '-e', 'TERM=xterm', pouilleContainer,
+                    'stats', filePath
+                ], { timeout: 30 * 1000 });
+                // Strip ANSI codes and carriage returns from TTY output
                 const stdout = rawStdout.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\r/g, '');
                 
                 if (stdout.includes('Nb. Encode:   1')) {
@@ -160,12 +198,23 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
                 // Normal behavior if file not processed
             }
 
-        // Save to Database
+            // Save to Database
             await prisma.video.create({ data: videoData });
             newCount++;
         }
 
-        // Phase 3: Run waterfall matching on all UNTESTED/SHOULD_COMPRESS videos
+        // Remove videos whose files no longer exist
+        const videoPathsSet = new Set(videoFiles);
+        const missingVideos = existingVideos.filter(v => !videoPathsSet.has(v.absolutePath));
+        if (missingVideos.length > 0) {
+            const missingIds = missingVideos.map(v => v.id);
+            await prisma.video.deleteMany({
+                where: { id: { in: missingIds } },
+            });
+            console.log(`[Worker] Removed ${missingIds.length} videos that no longer exist on disk.`);
+        }
+
+        // Phase 3: Run waterfall matching on all UNTESTED videos
         console.log(`[Worker] Running matcher for library ${library.name}...`);
         const matchResult = await matchLibraryVideos(library.id);
         console.log(`[Worker] Matcher result: ${matchResult.matched} matched, ${matchResult.sizeOk} size_ok, ${matchResult.errors} errors`);
@@ -181,8 +230,8 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
             }
         }
 
-        console.log(`[Worker] Scan complete for ${library.name}. Added ${newCount} new videos.`);
-        return { scannedFiles: videoFiles.length, newlyAdded: newCount };
+        console.log(`[Worker] Scan complete for ${library.name}. Added ${newCount} new, updated ${updatedCount} changed, removed ${missingVideos.length} missing.`);
+        return { scannedFiles: videoFiles.length, newlyAdded: newCount, updated: updatedCount, removed: missingVideos.length };
 
     } catch (error) {
         console.error(`[Worker] Error scanning library ${libraryId}:`, error);
