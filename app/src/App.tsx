@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { AlertCircle, X } from 'lucide-react';
-import { Toaster, toast } from 'sonner';
+import { Toaster } from 'sonner';
 import { Layout } from '@/components/Layout';
 import { Dashboard } from '@/components/pages/Dashboard';
 import { Profiles } from '@/components/pages/Profiles';
