@@ -19,6 +19,7 @@ import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
 import { Checkbox } from '@/components/ui/checkbox';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { FileBrowser } from '@/components/FileBrowser';
 import { formatSize } from '@/lib/utils';
 import type { Library, CompressionProfile, LibraryStats } from '@/types';
@@ -60,6 +61,7 @@ export function Libraries({
 
   // Track active library scans for progress indicators
   const [activeScans, setActiveScans] = useState<Record<string, { state: string; progress: number }>>({});
+  const [deleteTarget, setDeleteTarget] = useState<Library | null>(null);
 
   useEffect(() => {
     const fetchScans = async () => {
