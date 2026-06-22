@@ -121,14 +121,14 @@ export function SettingsPage({ settings, onUpdate }: SettingsProps) {
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-2xl font-bold text-white">Paramètres généraux</h2>
-          <p className="text-slate-400 mt-1">
+          <h2 className="text-2xl font-bold text-app-text">Paramètres généraux</h2>
+          <p className="text-app-text-muted mt-1">
             Configurer le comportement du moteur de compression et la planification
           </p>
         </div>
         <div className="flex items-center gap-2">
           {hasChanges && (
-            <Button variant="outline" onClick={handleReset} className="gap-2 border-slate-700 hover:bg-slate-800">
+            <Button variant="outline" onClick={handleReset} className="gap-2 border-app-border-light hover:bg-muted">
               <RotateCcw className="w-4 h-4" />
               Réinitialiser
             </Button>
@@ -136,7 +136,7 @@ export function SettingsPage({ settings, onUpdate }: SettingsProps) {
           <Button
             onClick={handleSave}
             disabled={saving || isLoading || !hasChanges}
-            className="gap-2 bg-blue-600 hover:bg-blue-700 text-white"
+            className="gap-2 bg-primary hover:bg-primary text-app-text"
           >
             <Save className="w-4 h-4" />
             {saving ? 'Enregistrement...' : 'Enregistrer'}
@@ -146,28 +146,28 @@ export function SettingsPage({ settings, onUpdate }: SettingsProps) {
 
       {/* Status bar */}
       {saveSuccess && (
-        <div className="flex items-center gap-2 bg-green-500/10 border border-green-500/20 text-green-400 px-4 py-3 rounded-lg">
+        <div className="flex items-center gap-2 bg-app-success/10 border border-app-success/20 text-app-success px-4 py-3 rounded-lg">
           <Settings className="w-5 h-5 shrink-0" />
           <span className="text-sm">Paramètres enregistrés avec succès</span>
         </div>
       )}
       {saveError && (
-        <div className="flex items-center gap-2 bg-red-500/10 border border-red-500/20 text-red-400 px-4 py-3 rounded-lg">
+        <div className="flex items-center gap-2 bg-app-error/10 border border-app-error/20 text-app-error px-4 py-3 rounded-lg">
           <Info className="w-5 h-5 shrink-0" />
           <span className="text-sm">{saveError}</span>
         </div>
       )}
 
       {/* Concurrency Card */}
-      <Card className="bg-slate-900 border-slate-800">
+      <Card className="bg-app-surface border-app-border">
         <CardHeader>
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-cyan-600 rounded-lg flex items-center justify-center">
-              <Cpu className="w-5 h-5 text-white" />
+            <div className="w-10 h-10 bg-gradient-to-br from-primary to-primary/70 rounded-lg flex items-center justify-center">
+              <Cpu className="w-5 h-5 text-app-text" />
             </div>
             <div>
-              <CardTitle className="text-white text-lg">Concurrence</CardTitle>
-              <CardDescription className="text-slate-400">
+              <CardTitle className="text-app-text text-lg">Concurrence</CardTitle>
+              <CardDescription className="text-app-text-muted">
                 Contrôler le nombre de jobs d'encodage exécutés en parallèle
               </CardDescription>
             </div>
@@ -175,7 +175,7 @@ export function SettingsPage({ settings, onUpdate }: SettingsProps) {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-2">
-            <Label htmlFor="maxConcurrentJobs" className="text-slate-300">
+            <Label htmlFor="maxConcurrentJobs" className="text-app-text-secondary">
               Jobs simultanés maximum
             </Label>
             <div className="flex items-center gap-3">
@@ -189,19 +189,19 @@ export function SettingsPage({ settings, onUpdate }: SettingsProps) {
                   setMaxConcurrentJobs(e.target.value);
                   markChanged();
                 }}
-                className="bg-slate-800 border-slate-700 w-32"
+                className="bg-muted border-app-border-light w-32"
               />
-              <span className="text-sm text-slate-500">
+              <span className="text-sm text-app-text-muted/80">
                 processus d'encodage simultanés
               </span>
             </div>
-            <p className="text-xs text-slate-500 mt-1">
+            <p className="text-xs text-app-text-muted/80 mt-1">
               Des valeurs plus élevées consomment plus de ressources GPU/CPU. Recommandé : 1 pour un GPU unique, 2-3 pour une configuration multi-GPU.
             </p>
           </div>
 
-          <div className="space-y-2 pt-2 border-t border-slate-800">
-            <Label htmlFor="maxJobsPerHour" className="text-slate-300">
+          <div className="space-y-2 pt-2 border-t border-app-border">
+            <Label htmlFor="maxJobsPerHour" className="text-app-text-secondary">
               Jobs maximum par heure
             </Label>
             <div className="flex items-center gap-3">
@@ -215,13 +215,13 @@ export function SettingsPage({ settings, onUpdate }: SettingsProps) {
                   setMaxJobsPerHour(e.target.value);
                   markChanged();
                 }}
-                className="bg-slate-800 border-slate-700 w-32"
+                className="bg-muted border-app-border-light w-32"
               />
-              <Badge variant="secondary" className="bg-slate-800 text-slate-400">
+              <Badge variant="secondary" className="bg-muted text-app-text-muted">
                 {maxJobsPerHour === '0' ? 'Illimité' : `${maxJobsPerHour}/h`}
               </Badge>
             </div>
-            <p className="text-xs text-slate-500 mt-1">
+            <p className="text-xs text-app-text-muted/80 mt-1">
               Limitation du débit d'encodage. Mettre à 0 pour illimité.
             </p>
           </div>
@@ -229,15 +229,15 @@ export function SettingsPage({ settings, onUpdate }: SettingsProps) {
       </Card>
 
       {/* Schedule Window Card */}
-      <Card className="bg-slate-900 border-slate-800">
+      <Card className="bg-app-surface border-app-border">
         <CardHeader>
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 bg-gradient-to-br from-purple-500 to-indigo-600 rounded-lg flex items-center justify-center">
-              <Moon className="w-5 h-5 text-white" />
+            <div className="w-10 h-10 bg-gradient-to-br from-app-purple to-app-purple/70 rounded-lg flex items-center justify-center">
+              <Moon className="w-5 h-5 text-app-text" />
             </div>
             <div>
-              <CardTitle className="text-white text-lg">Fenêtre de planification</CardTitle>
-              <CardDescription className="text-slate-400">
+              <CardTitle className="text-app-text text-lg">Fenêtre de planification</CardTitle>
+              <CardDescription className="text-app-text-muted">
                 Restreindre l'encodage à une plage horaire (ex : la nuit)
               </CardDescription>
             </div>
@@ -253,7 +253,7 @@ export function SettingsPage({ settings, onUpdate }: SettingsProps) {
                 markChanged();
               }}
             />
-            <Label htmlFor="schedule-enabled" className="cursor-pointer text-slate-300">
+            <Label htmlFor="schedule-enabled" className="cursor-pointer text-app-text-secondary">
               Activer la fenêtre d'encodage planifiée
             </Label>
           </div>
@@ -262,7 +262,7 @@ export function SettingsPage({ settings, onUpdate }: SettingsProps) {
             <div className="space-y-4 pt-2">
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label htmlFor="startTime" className="text-slate-300">
+                  <Label htmlFor="startTime" className="text-app-text-secondary">
                     Heure de début
                   </Label>
                   <Input
@@ -273,11 +273,11 @@ export function SettingsPage({ settings, onUpdate }: SettingsProps) {
                       setScheduleWindow({ ...scheduleWindow, startTime: e.target.value });
                       markChanged();
                     }}
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="endTime" className="text-slate-300">
+                  <Label htmlFor="endTime" className="text-app-text-secondary">
                     Heure de fin
                   </Label>
                   <Input
@@ -288,18 +288,18 @@ export function SettingsPage({ settings, onUpdate }: SettingsProps) {
                       setScheduleWindow({ ...scheduleWindow, endTime: e.target.value });
                       markChanged();
                     }}
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
               </div>
 
-              <div className="bg-slate-800/50 rounded-lg p-3 flex items-start gap-2">
-                <Clock className="w-4 h-4 text-purple-400 mt-0.5 shrink-0" />
-                <p className="text-xs text-slate-400">
-                  Les jobs d'encodage ne seront traités qu'entre <span className="text-purple-300 font-medium">{scheduleWindow.startTime}</span> et <span className="text-purple-300 font-medium">{scheduleWindow.endTime}</span>.
+              <div className="bg-muted/50 rounded-lg p-3 flex items-start gap-2">
+                <Clock className="w-4 h-4 text-app-purple mt-0.5 shrink-0" />
+                <p className="text-xs text-app-text-muted">
+                  Les jobs d'encodage ne seront traités qu'entre <span className="text-app-purple/80 font-medium">{scheduleWindow.startTime}</span> et <span className="text-app-purple/80 font-medium">{scheduleWindow.endTime}</span>.
                   Les jobs en file hors de cette fenêtre attendront la prochaine période active.
                   {scheduleWindow.startTime > scheduleWindow.endTime && (
-                    <span className="block mt-1 text-purple-400">
+                    <span className="block mt-1 text-app-purple">
                       ↳ Fenêtre nocturne détectée (chevauche minuit)
                     </span>
                   )}
@@ -309,9 +309,9 @@ export function SettingsPage({ settings, onUpdate }: SettingsProps) {
           )}
 
           {!scheduleWindow.enabled && (
-            <div className="bg-slate-800/50 rounded-lg p-3 flex items-start gap-2">
-              <Clock className="w-4 h-4 text-slate-500 mt-0.5 shrink-0" />
-              <p className="text-xs text-slate-500">
+            <div className="bg-muted/50 rounded-lg p-3 flex items-start gap-2">
+              <Clock className="w-4 h-4 text-app-text-muted/80 mt-0.5 shrink-0" />
+              <p className="text-xs text-app-text-muted/80">
                 L'encodage s'exécutera à tout moment lorsque des jobs sont en file. Activez la fenêtre de planification pour restreindre le traitement à des heures spécifiques.
               </p>
             </div>
@@ -320,10 +320,10 @@ export function SettingsPage({ settings, onUpdate }: SettingsProps) {
       </Card>
 
       {/* Info Card */}
-      <Card className="bg-slate-900/50 border-slate-800/50">
+      <Card className="bg-app-surface/50 border-app-border/50">
         <CardContent className="py-4 flex items-start gap-3">
-          <Info className="w-5 h-5 text-slate-500 mt-0.5 shrink-0" />
-          <p className="text-sm text-slate-500">
+          <Info className="w-5 h-5 text-app-text-muted/80 mt-0.5 shrink-0" />
+          <p className="text-sm text-app-text-muted/80">
             Les paramètres sont appliqués en temps réel. Les changements de concurrence prennent effet au prochain job d'encodage.
             La fenêtre de planification est appliquée par le worker — les jobs en attente seront mis en pause en dehors de la fenêtre active.
           </p>

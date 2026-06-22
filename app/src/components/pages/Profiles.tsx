@@ -19,6 +19,7 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import type { CompressionProfile } from '@/types';
 import { emptyDefault } from '@/hooks/useAppState';
 
@@ -51,6 +52,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
   const [expandedProfile, setExpandedProfile] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<CompressionProfile | null>(null);
 
   const handleAdd = () => {
     setEditingProfile(null);
@@ -87,11 +89,10 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm('Voulez-vous vraiment supprimer ce profil ?')) return;
     try {
       await onDelete(id);
     } catch (err) {
-      // Error will be shown in the global banner
+      // Error will be shown via toast
     }
   };
 
@@ -114,8 +115,8 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-2xl font-bold text-white">Profils de compression</h2>
-          <p className="text-slate-400 mt-1">
+          <h2 className="text-2xl font-bold text-app-text">Profils de compression</h2>
+          <p className="text-app-text-muted mt-1">
             Définir les règles de compression selon les caractéristiques des vidéos
           </p>
         </div>
@@ -127,29 +128,29 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
 
       {/* Profiles Grid */}
       {profiles.length === 0 ? (
-        <Card className="bg-slate-900 border-slate-800">
+        <Card className="bg-app-surface border-app-border">
           <CardContent className="py-12 text-center">
-            <Minimize2 className="w-12 h-12 text-slate-600 mx-auto mb-4" />
-            <h3 className="text-lg font-medium text-slate-300 mb-2">Aucun profil</h3>
-            <p className="text-sm text-slate-500">Créez un profil de compression pour commencer.</p>
+            <Minimize2 className="w-12 h-12 text-app-text-faint mx-auto mb-4" />
+            <h3 className="text-lg font-medium text-app-text-secondary mb-2">Aucun profil</h3>
+            <p className="text-sm text-app-text-muted/80">Créez un profil de compression pour commencer.</p>
           </CardContent>
         </Card>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {profiles.map((profile) => (
-            <Card key={profile.id} className="bg-slate-900 border-slate-800">
+            <Card key={profile.id} className="bg-app-surface border-app-border">
               <CardHeader className="pb-3">
                 <div className="flex items-start justify-between">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-purple-600 rounded-lg flex items-center justify-center">
-                      <Minimize2 className="w-5 h-5 text-white" />
+                    <div className="w-10 h-10 bg-gradient-to-br from-primary to-app-purple rounded-lg flex items-center justify-center">
+                      <Minimize2 className="w-5 h-5 text-app-text" />
                     </div>
                     <div>
-                      <CardTitle className="text-white text-lg">{profile.name}</CardTitle>
+                      <CardTitle className="text-app-text text-lg">{profile.name}</CardTitle>
                       {profile.description && (
-                        <p className="text-sm text-slate-400">{profile.description}</p>
+                        <p className="text-sm text-app-text-muted">{profile.description}</p>
                       )}
-                      <span className={"mt-1 inline-block text-xs px-2 py-0.5 rounded font-medium " + (profile.type === 'REMUX' ? 'bg-amber-500/20 text-amber-400' : 'bg-blue-500/20 text-blue-400')}>
+                      <span className={"mt-1 inline-block text-xs px-2 py-0.5 rounded font-medium " + (profile.type === 'REMUX' ? 'bg-app-warning/20 text-app-warning' : 'bg-primary/20 text-primary')}>
                         {profile.type === 'REMUX' ? 'REMUX' : 'ENCODE'}
                       </span>
                     </div>
@@ -159,7 +160,8 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                       variant="ghost" 
                       size="icon"
                       onClick={() => handleEdit(profile)}
-                      className="text-slate-400 hover:text-white"
+                      className="text-app-text-muted hover:text-app-text"
+                      aria-label="Modifier le profil"
                       title="Modifier"
                     >
                       <Edit2 className="w-4 h-4" />
@@ -167,8 +169,9 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     <Button 
                       variant="ghost" 
                       size="icon"
-                      onClick={() => handleDelete(profile.id)}
-                      className="text-slate-400 hover:text-red-400"
+                      onClick={() => setDeleteTarget(profile)}
+                      className="text-app-text-muted hover:text-app-error"
+                      aria-label="Supprimer le profil"
                       title="Supprimer"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -180,55 +183,55 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                 {/* Matching criteria */}
                 <div className="space-y-3">
                   <div className="flex items-center gap-2 text-sm">
-                    <span className="text-slate-500">Critères de correspondance :</span>
+                    <span className="text-app-text-muted/80">Critères de correspondance :</span>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {profile.minDuration && (
-                      <Badge variant="secondary" className="bg-slate-800 text-slate-300">
+                      <Badge variant="secondary" className="bg-muted text-app-text-secondary">
                         <Clock className="w-3 h-3 mr-1" />
                         Min: {formatDuration(profile.minDuration)}
                       </Badge>
                     )}
                     {profile.maxDuration && (
-                      <Badge variant="secondary" className="bg-slate-800 text-slate-300">
+                      <Badge variant="secondary" className="bg-muted text-app-text-secondary">
                         <Clock className="w-3 h-3 mr-1" />
                         Max: {formatDuration(profile.maxDuration)}
                       </Badge>
                     )}
                     {profile.minResolution && (
-                      <Badge variant="secondary" className="bg-slate-800 text-slate-300">
+                      <Badge variant="secondary" className="bg-muted text-app-text-secondary">
                         <Monitor className="w-3 h-3 mr-1" />
                         Min: {profile.minResolution}p
                       </Badge>
                     )}
                     {profile.maxResolution && (
-                      <Badge variant="secondary" className="bg-slate-800 text-slate-300">
+                      <Badge variant="secondary" className="bg-muted text-app-text-secondary">
                         <Monitor className="w-3 h-3 mr-1" />
                         Max: {profile.maxResolution}p
                       </Badge>
                     )}
                     {profile.minSize && (
-                      <Badge variant="secondary" className="bg-slate-800 text-slate-300">
+                      <Badge variant="secondary" className="bg-muted text-app-text-secondary">
                         <HardDrive className="w-3 h-3 mr-1" />
                         Min: {formatProfileSize(profile.minSize)}
                       </Badge>
                     )}
                     {profile.maxSize && (
-                      <Badge variant="secondary" className="bg-slate-800 text-slate-300">
+                      <Badge variant="secondary" className="bg-muted text-app-text-secondary">
                         <HardDrive className="w-3 h-3 mr-1" />
                         Max: {formatProfileSize(profile.maxSize)}
                       </Badge>
                     )}
                     {!profile.minDuration && !profile.maxDuration && !profile.minResolution && !profile.maxResolution && !profile.minSize && !profile.maxSize && (
-                      <span className="text-sm text-slate-500 italic">Aucun critère (correspond à toutes les vidéos)</span>
+                      <span className="text-sm text-app-text-muted/80 italic">Aucun critère (correspond à toutes les vidéos)</span>
                     )}
                   </div>
 
                   {/* Encoder settings */}
-                  <div className="pt-3 border-t border-slate-800">
+                  <div className="pt-3 border-t border-app-border">
                     <button
                       onClick={() => setExpandedProfile(expandedProfile === profile.id ? null : profile.id)}
-                      className="flex items-center gap-2 text-sm text-slate-400 hover:text-white transition-colors"
+                      className="flex items-center gap-2 text-sm text-app-text-muted hover:text-app-text transition-colors"
                     >
                       {expandedProfile === profile.id ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                       Paramètres de l'encodeur
@@ -237,42 +240,42 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     {expandedProfile === profile.id && (
                       <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
                         {profile.encoder && (
-                          <div className="bg-slate-800/50 rounded p-2">
-                            <span className="text-slate-500">Encoder:</span>
-                            <span className="text-white ml-2">{profile.encoder}</span>
+                          <div className="bg-muted/50 rounded p-2">
+                            <span className="text-app-text-muted/80">Encoder:</span>
+                            <span className="text-app-text ml-2">{profile.encoder}</span>
                           </div>
                         )}
                         {profile.container && (
-                          <div className="bg-slate-800/50 rounded p-2">
-                            <span className="text-slate-500">Container:</span>
-                            <span className="text-white ml-2">{profile.container}</span>
+                          <div className="bg-muted/50 rounded p-2">
+                            <span className="text-app-text-muted/80">Container:</span>
+                            <span className="text-app-text ml-2">{profile.container}</span>
                           </div>
                         )}
                         {profile.videoCQ != null && (
-                          <div className="bg-slate-800/50 rounded p-2">
-                            <span className="text-slate-500">CQ:</span>
-                            <span className="text-white ml-2">{profile.videoCQ}</span>
+                          <div className="bg-muted/50 rounded p-2">
+                            <span className="text-app-text-muted/80">CQ:</span>
+                            <span className="text-app-text ml-2">{profile.videoCQ}</span>
                           </div>
                         )}
                         {profile.videoMaxRate != null && (
-                          <div className="bg-slate-800/50 rounded p-2">
-                            <span className="text-slate-500">Max bitrate:</span>
-                            <span className="text-white ml-2">{profile.videoMaxRate} bps</span>
+                          <div className="bg-muted/50 rounded p-2">
+                            <span className="text-app-text-muted/80">Max bitrate:</span>
+                            <span className="text-app-text ml-2">{profile.videoMaxRate} bps</span>
                           </div>
                         )}
                         {profile.threads != null && (
-                          <div className="bg-slate-800/50 rounded p-2">
-                            <span className="text-slate-500">Threads:</span>
-                            <span className="text-white ml-2">{profile.threads}</span>
+                          <div className="bg-muted/50 rounded p-2">
+                            <span className="text-app-text-muted/80">Threads:</span>
+                            <span className="text-app-text ml-2">{profile.threads}</span>
                           </div>
                         )}
-                        <div className="bg-slate-800/50 rounded p-2">
-                          <span className="text-slate-500">No crop :</span>
-                          <span className="text-white ml-2">{profile.noCrop ? 'Oui' : 'Non'}</span>
+                        <div className="bg-muted/50 rounded p-2">
+                          <span className="text-app-text-muted/80">No crop :</span>
+                          <span className="text-app-text ml-2">{profile.noCrop ? 'Oui' : 'Non'}</span>
                         </div>
-                        <div className="bg-slate-800/50 rounded p-2">
-                          <span className="text-slate-500">Force encode :</span>
-                          <span className="text-white ml-2">{profile.forceEncode ? 'Oui' : 'Non'}</span>
+                        <div className="bg-muted/50 rounded p-2">
+                          <span className="text-app-text-muted/80">Force encode :</span>
+                          <span className="text-app-text ml-2">{profile.forceEncode ? 'Oui' : 'Non'}</span>
                         </div>
                       </div>
                     )}
@@ -286,9 +289,9 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
 
       {/* Add/Edit Profile Dialog */}
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto bg-slate-900 border-slate-800">
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto bg-app-surface border-app-border">
           <DialogHeader>
-            <DialogTitle className="text-white">
+            <DialogTitle className="text-app-text">
               {editingProfile ? 'Modifier le profil' : 'Nouveau profil'}
             </DialogTitle>
           </DialogHeader>
@@ -296,7 +299,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
           <div className="space-y-6 py-4">
             {/* General info */}
             <div className="space-y-4">
-              <h3 className="text-sm font-medium text-slate-400 uppercase tracking-wide">
+              <h3 className="text-sm font-medium text-app-text-muted uppercase tracking-wide">
                 Général
               </h3>
               <div className="grid grid-cols-1 gap-4">
@@ -307,7 +310,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.name}
                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                     placeholder="ex : Films HD"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
                 <div>
@@ -317,7 +320,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.description || ''}
                     onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                     placeholder="Description optionnelle..."
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
               </div>
@@ -325,10 +328,10 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
 
             {/* Matching criteria */}
             <div className="space-y-4">
-              <h3 className="text-sm font-medium text-slate-400 uppercase tracking-wide">
+              <h3 className="text-sm font-medium text-app-text-muted uppercase tracking-wide">
                 Critères de correspondance (optionnels)
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-app-text-muted/80">
                 Les vidéos correspondant à ces critères seront automatiquement assignées à ce profil
               </p>
               
@@ -340,7 +343,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.minDuration ?? ''}
                     onChange={(e) => setFormData({ ...formData, minDuration: e.target.value ? parseInt(e.target.value) : undefined })}
                     placeholder="ex : 300"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
                 <div>
@@ -350,7 +353,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.maxDuration ?? ''}
                     onChange={(e) => setFormData({ ...formData, maxDuration: e.target.value ? parseInt(e.target.value) : undefined })}
                     placeholder="ex : 7200"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
                 <div>
@@ -360,7 +363,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.minResolution ?? ''}
                     onChange={(e) => setFormData({ ...formData, minResolution: e.target.value ? parseInt(e.target.value) : undefined })}
                     placeholder="ex : 720"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
                 <div>
@@ -370,7 +373,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.maxResolution ?? ''}
                     onChange={(e) => setFormData({ ...formData, maxResolution: e.target.value ? parseInt(e.target.value) : undefined })}
                     placeholder="ex : 1080"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
                 <div>
@@ -380,7 +383,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.minSize ?? ''}
                     onChange={(e) => setFormData({ ...formData, minSize: e.target.value ? parseInt(e.target.value) : undefined })}
                     placeholder="ex : 1000"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
                 <div>
@@ -390,7 +393,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.maxSize ?? ''}
                     onChange={(e) => setFormData({ ...formData, maxSize: e.target.value ? parseInt(e.target.value) : undefined })}
                     placeholder="ex : 10000"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
               </div>
@@ -403,7 +406,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.brBracket ?? ''}
                     onChange={(e) => setFormData({ ...formData, brBracket: e.target.value || undefined })}
                     placeholder="ex : :16000"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
                 <div>
@@ -412,7 +415,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.tagFilter ?? ''}
                     onChange={(e) => setFormData({ ...formData, tagFilter: e.target.value || undefined })}
                     placeholder="ex : +sdr-10,-hdr"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
               </div>
@@ -420,17 +423,17 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
 
             {/* Mode d'exécution */}
             <div className="space-y-4">
-              <h3 className="text-sm font-medium text-slate-400 uppercase tracking-wide">
+              <h3 className="text-sm font-medium text-app-text-muted uppercase tracking-wide">
                 Mode d'exécution
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-app-text-muted/80">
                 ENCODE = ré-encodage vidéo (utilise l'encodeur). REMUX = copie des streams sans ré-encodage (conserve la qualité d'origine).
               </p>
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <Label>Type</Label>
                   <select
-                    className="w-full bg-slate-800 border border-slate-700 rounded-md px-3 py-2 text-white"
+                    className="w-full bg-muted border border-app-border-light rounded-md px-3 py-2 text-app-text"
                     value={formData.type}
                     onChange={(e) => setFormData({ ...formData, type: e.target.value })}
                   >
@@ -443,7 +446,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
 
             {/* Encoder settings */}
             <div className="space-y-4">
-              <h3 className="text-sm font-medium text-slate-400 uppercase tracking-wide">
+              <h3 className="text-sm font-medium text-app-text-muted uppercase tracking-wide">
                 Paramètres de l'encodeur
               </h3>
               
@@ -453,7 +456,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                 <div>
                   <Label>Encodeur</Label>
                   <select
-                    className="w-full bg-slate-800 border border-slate-700 rounded-md px-3 py-2 text-white"
+                    className="w-full bg-muted border border-app-border-light rounded-md px-3 py-2 text-app-text"
                     value={formData.encoder ?? ''}
                     onChange={(e) => setFormData({ ...formData, encoder: e.target.value || undefined })}
                   >
@@ -466,7 +469,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                 <div>
                   <Label>Conteneur</Label>
                   <select
-                    className="w-full bg-slate-800 border border-slate-700 rounded-md px-3 py-2 text-white"
+                    className="w-full bg-muted border border-app-border-light rounded-md px-3 py-2 text-app-text"
                     value={formData.container ?? ''}
                     onChange={(e) => setFormData({ ...formData, container: e.target.value || undefined })}
                   >
@@ -485,7 +488,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.videoCQ ?? ''}
                     onChange={(e) => setFormData({ ...formData, videoCQ: e.target.value ? parseInt(e.target.value) : undefined })}
                     placeholder="ex : 25"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
                 <div>
@@ -495,7 +498,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.videoMaxRate ?? ''}
                     onChange={(e) => setFormData({ ...formData, videoMaxRate: e.target.value ? parseInt(e.target.value) : undefined })}
                     placeholder="ex : 40000000"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
                   </>
@@ -509,7 +512,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.threads ?? ''}
                     onChange={(e) => setFormData({ ...formData, threads: e.target.value ? parseInt(e.target.value) : undefined })}
                     placeholder="ex : 8"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
                 <div>
@@ -519,7 +522,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.maxGrowthRatio ?? ''}
                     onChange={(e) => setFormData({ ...formData, maxGrowthRatio: e.target.value ? parseInt(e.target.value) : undefined })}
                     placeholder="ex : 100"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
               </div>
@@ -532,7 +535,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.defaultLanguage ?? ''}
                     onChange={(e) => setFormData({ ...formData, defaultLanguage: e.target.value || undefined })}
                     placeholder="ex : fre"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
                 <div>
@@ -541,7 +544,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.unknownLanguage ?? ''}
                     onChange={(e) => setFormData({ ...formData, unknownLanguage: e.target.value || undefined })}
                     placeholder="ex : und"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
                 <div>
@@ -550,7 +553,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.originalLanguage ?? ''}
                     onChange={(e) => setFormData({ ...formData, originalLanguage: e.target.value || undefined })}
                     placeholder="ex : eng"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
               </div>
@@ -562,7 +565,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.audioFilter ?? ''}
                     onChange={(e) => setFormData({ ...formData, audioFilter: e.target.value || undefined })}
                     placeholder="ex : fre,eng"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
                 <div>
@@ -571,7 +574,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.textFilter ?? ''}
                     onChange={(e) => setFormData({ ...formData, textFilter: e.target.value || undefined })}
                     placeholder="ex : fre,eng,jpn"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
               </div>
@@ -646,7 +649,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.backupDir ?? ''}
                     onChange={(e) => setFormData({ ...formData, backupDir: e.target.value || undefined })}
                     placeholder="/mnt/sauvegarde"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
                 <div>
@@ -655,7 +658,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     value={formData.tmpDir ?? ''}
                     onChange={(e) => setFormData({ ...formData, tmpDir: e.target.value || undefined })}
                     placeholder="/tmp/encode"
-                    className="bg-slate-800 border-slate-700"
+                    className="bg-muted border-app-border-light"
                   />
                 </div>
               </div>
@@ -664,19 +667,30 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
 
           <DialogFooter>
             {saveError && (
-              <p className="text-sm text-red-400 mr-auto">{saveError}</p>
+              <p className="text-sm text-app-error mr-auto">{saveError}</p>
             )}
-            <Button variant="outline" onClick={() => setIsDialogOpen(false)} className="border-slate-700 hover:bg-slate-800">
+            <Button variant="outline" onClick={() => setIsDialogOpen(false)} className="border-app-border-light hover:bg-muted">
               <X className="w-4 h-4 mr-2" />
               Annuler
             </Button>
-            <Button onClick={handleSave} disabled={saving || !formData.name.trim()} className="bg-blue-600 hover:bg-blue-700 text-white">
+            <Button onClick={handleSave} disabled={saving || !formData.name.trim()} className="bg-primary hover:bg-primary text-app-text">
               <Save className="w-4 h-4 mr-2" />
               {editingProfile ? 'Mettre à jour' : 'Créer'}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Delete confirmation dialog */}
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}
+        title="Supprimer le profil"
+        description={`Voulez-vous vraiment supprimer le profil « ${deleteTarget?.name} » ? Les bibliothèques qui l'utilisent ne seront plus associées à ce profil.`}
+        confirmLabel="Supprimer"
+        variant="destructive"
+        onConfirm={() => { if (deleteTarget) handleDelete(deleteTarget.id); }}
+      />
     </div>
   );
 }

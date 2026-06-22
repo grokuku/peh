@@ -1,6 +1,5 @@
-import { useState, useEffect } from 'react';
-import { AlertCircle, X } from 'lucide-react';
 import { Toaster } from 'sonner';
+import { BrowserRouter, Routes, Route, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { Layout } from '@/components/Layout';
 import { Dashboard } from '@/components/pages/Dashboard';
 import { Profiles } from '@/components/pages/Profiles';
@@ -9,22 +8,59 @@ import { LibraryDetail } from '@/components/pages/LibraryDetail';
 import { SettingsPage } from '@/components/pages/Settings';
 import { EncodingMonitor } from '@/components/pages/EncodingMonitor';
 import { useAppState } from '@/hooks/useAppState';
+import type { CompressionProfile, Library } from '@/types';
 import './App.css';
 
 export type Page = 'dashboard' | 'profiles' | 'libraries' | 'library-detail' | 'settings' | 'encoding';
 
-function App() {
-  const [currentPage, setCurrentPage] = useState<Page>('dashboard');
-  const [selectedLibraryId, setSelectedLibraryId] = useState<string | null>(null);
+interface LibraryDetailRouteProps {
+  getLibraryById: (id: string) => Library | undefined;
+  profiles: CompressionProfile[];
+  scanLibrary: (id: string) => void;
+  deleteLibrary: (id: string) => Promise<void>;
+  setVideoOverride: (videoId: string, status: 'BYPASSED' | 'FORCE_COMPRESS', reason?: string) => Promise<void>;
+  setVideoOverrideBulk: (videoIds: string[], status: 'BYPASSED' | 'FORCE_COMPRESS', reason?: string) => Promise<any>;
+  deleteVideo: (videoId: string) => Promise<void>;
+  retryVideo: (videoId: string) => Promise<void>;
+  restoreVideo: (videoId: string) => Promise<void>;
+}
 
+/** Wrapper for LibraryDetail that extracts the :id param from the URL */
+function LibraryDetailRoute({ getLibraryById, profiles, scanLibrary, deleteLibrary, setVideoOverride, setVideoOverrideBulk, deleteVideo, retryVideo, restoreVideo }: LibraryDetailRouteProps) {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+
+  const library = id ? getLibraryById(id) : null;
+
+  if (!library) {
+    return <Navigate to="/libraries" replace />;
+  }
+
+  return (
+    <LibraryDetail
+      library={library}
+      profiles={profiles}
+      onBack={() => navigate('/libraries')}
+      onScanLibrary={scanLibrary}
+      onDeleteLibrary={deleteLibrary}
+      onSetOverride={setVideoOverride}
+      onSetOverrideBulk={setVideoOverrideBulk}
+      onDeleteVideo={deleteVideo}
+      onRetryVideo={retryVideo}
+      onRestoreVideo={restoreVideo}
+    />
+  );
+}
+
+function AppRoutes() {
+  const navigate = useNavigate();
   const {
     profiles,
     libraries,
     globalStats,
     libraryStats,
     settings,
-    error,
-    clearError,
+    isLoading,
     addProfile,
     updateProfile,
     deleteProfile,
@@ -38,117 +74,106 @@ function App() {
     retryVideo,
     restoreVideo,
     enqueueEncoding,
-    getLibraryById,
     updateSettings,
+    getLibraryById,
   } = useAppState();
 
   const handleSelectLibrary = (libraryId: string) => {
-    setSelectedLibraryId(libraryId);
-    setCurrentPage('library-detail');
+    navigate(`/libraries/${libraryId}`);
   };
 
-  const handleBackFromLibrary = () => {
-    setSelectedLibraryId(null);
-    setCurrentPage('libraries');
-  };
-
-  // Redirect to libraries if selected library no longer exists (safe side-effect)
-  useEffect(() => {
-    if (currentPage === 'library-detail' && selectedLibraryId && !getLibraryById(selectedLibraryId)) {
-      setCurrentPage('libraries');
-      setSelectedLibraryId(null);
-    }
-  }, [currentPage, selectedLibraryId, getLibraryById]);
-
-  const renderPage = () => {
-    switch (currentPage) {
-      case 'dashboard':
-        return (
-          <Dashboard 
-            libraries={libraries} 
-            globalStats={globalStats}
-            onEnqueue={enqueueEncoding}
-            onPageChange={setCurrentPage}
-          />
-        );
-      
-      case 'profiles':
-        return (
-          <Profiles
-            profiles={profiles}
-            onAdd={addProfile}
-            onUpdate={updateProfile}
-            onDelete={deleteProfile}
-          />
-        );
-      
-      case 'settings':
-        return (
-          <SettingsPage
-            settings={settings}
-            onUpdate={updateSettings}
-          />
-        );
-      
-      case 'encoding':
-        return <EncodingMonitor />;
-      
-      case 'libraries':
-        return (
-          <Libraries
-            libraries={libraries}
-            profiles={profiles}
-            libraryStats={libraryStats}
-            onAdd={addLibrary}
-            onUpdate={updateLibrary}
-            onDelete={deleteLibrary}
-            onScan={scanLibrary}
-            onSelectLibrary={handleSelectLibrary}
-          />
-        );
-      
-      case 'library-detail': {
-        const library = selectedLibraryId ? getLibraryById(selectedLibraryId) : null;
-        if (!library) return null;
-        
-        return (
-          <LibraryDetail
-            library={library}
-            profiles={profiles}
-            onBack={handleBackFromLibrary}
-            onScanLibrary={scanLibrary}
-            onDeleteLibrary={deleteLibrary}
-            onSetOverride={setVideoOverride}
-            onSetOverrideBulk={setVideoOverrideBulk}
-            onDeleteVideo={deleteVideo}
-            onRetryVideo={retryVideo}
-            onRestoreVideo={restoreVideo}
-          />
-        );
-      }
-      
-      default:
-        return <Dashboard libraries={libraries} globalStats={globalStats} onEnqueue={enqueueEncoding} onPageChange={setCurrentPage} />;
-    }
+  const onPageChange = (page: Page) => {
+    const routeMap: Record<Page, string> = {
+      'dashboard': '/',
+      'libraries': '/libraries',
+      'library-detail': '/libraries',
+      'profiles': '/profiles',
+      'settings': '/settings',
+      'encoding': '/encoding',
+    };
+    navigate(routeMap[page]);
   };
 
   return (
-    <Layout currentPage={currentPage} onPageChange={setCurrentPage}>
+    <Layout>
       <Toaster richColors position="top-right" />
-      {error && (
-        <div className="fixed top-4 right-4 z-50 flex items-center gap-2 bg-red-500/10 border border-red-500/20 text-red-400 px-4 py-3 rounded-lg shadow-lg max-w-md">
-          <AlertCircle className="w-5 h-5 shrink-0" />
-          <span className="text-sm">{error}</span>
-          <button
-            onClick={clearError}
-            className="ml-2 text-red-400 hover:text-red-300"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-      {renderPage()}
+      <Routes>
+        <Route 
+          path="/" 
+          element={
+            <Dashboard 
+              libraries={libraries} 
+              globalStats={globalStats}
+              isLoading={isLoading}
+              onEnqueue={enqueueEncoding}
+              onPageChange={onPageChange}
+              onSelectLibrary={handleSelectLibrary}
+            />
+          } 
+        />
+        <Route 
+          path="/profiles" 
+          element={
+            <Profiles
+              profiles={profiles}
+              onAdd={addProfile}
+              onUpdate={updateProfile}
+              onDelete={deleteProfile}
+            />
+          } 
+        />
+        <Route 
+          path="/settings" 
+          element={
+            <SettingsPage
+              settings={settings}
+              onUpdate={updateSettings}
+            />
+          } 
+        />
+        <Route path="/encoding" element={<EncodingMonitor />} />
+        <Route 
+          path="/libraries" 
+          element={
+            <Libraries
+              libraries={libraries}
+              profiles={profiles}
+              libraryStats={libraryStats}
+              onAdd={addLibrary}
+              onUpdate={updateLibrary}
+              onDelete={deleteLibrary}
+              onScan={scanLibrary}
+              onSelectLibrary={handleSelectLibrary}
+            />
+          } 
+        />
+        <Route 
+          path="/libraries/:id" 
+          element={
+            <LibraryDetailRoute
+              getLibraryById={getLibraryById}
+              profiles={profiles}
+              scanLibrary={scanLibrary}
+              deleteLibrary={deleteLibrary}
+              setVideoOverride={setVideoOverride}
+              setVideoOverrideBulk={setVideoOverrideBulk}
+              deleteVideo={deleteVideo}
+              retryVideo={retryVideo}
+              restoreVideo={restoreVideo}
+            />
+          } 
+        />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
     </Layout>
+  );
+}
+
+function App() {
+  return (
+    <BrowserRouter>
+      <AppRoutes />
+    </BrowserRouter>
   );
 }
 

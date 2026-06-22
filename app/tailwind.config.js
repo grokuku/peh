@@ -11,7 +11,7 @@ module.exports = {
         background: "hsl(var(--background))",
         foreground: "hsl(var(--foreground))",
         primary: {
-          DEFAULT: "hsl(var(--primary))",
+          DEFAULT: "hsl(var(--primary) / <alpha-value>)",
           foreground: "hsl(var(--primary-foreground))",
         },
         secondary: {
@@ -23,7 +23,7 @@ module.exports = {
           foreground: "hsl(var(--destructive-foreground) / <alpha-value>)",
         },
         muted: {
-          DEFAULT: "hsl(var(--muted))",
+          DEFAULT: "hsl(var(--muted) / <alpha-value>)",
           foreground: "hsl(var(--muted-foreground))",
         },
         accent: {
@@ -35,7 +35,7 @@ module.exports = {
           foreground: "hsl(var(--popover-foreground))",
         },
         card: {
-          DEFAULT: "hsl(var(--card))",
+          DEFAULT: "hsl(var(--card) / <alpha-value>)",
           foreground: "hsl(var(--card-foreground))",
         },
         sidebar: {
@@ -47,6 +47,22 @@ module.exports = {
           "accent-foreground": "hsl(var(--sidebar-accent-foreground))",
           border: "hsl(var(--sidebar-border))",
           ring: "hsl(var(--sidebar-ring))",
+        },
+        // Custom semantic colors for PEH themes
+        app: {
+          base: "hsl(var(--app-base))",
+          surface: "hsl(var(--app-surface) / <alpha-value>)",
+          'surface-hover': "hsl(var(--app-surface-hover))",
+          border: "hsl(var(--app-border))",
+          'border-light': "hsl(var(--app-border-light))",
+          text: "hsl(var(--app-text))",
+          'text-secondary': "hsl(var(--app-text-secondary))",
+          'text-muted': "hsl(var(--app-text-muted) / <alpha-value>)",
+          'text-faint': "hsl(var(--app-text-faint))",
+          success: "hsl(var(--app-success) / <alpha-value>)",
+          warning: "hsl(var(--app-warning) / <alpha-value>)",
+          error: "hsl(var(--app-error) / <alpha-value>)",
+          purple: "hsl(var(--app-purple) / <alpha-value>)",
         },
       },
       borderRadius: {

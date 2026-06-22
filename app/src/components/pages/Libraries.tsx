@@ -124,11 +124,8 @@ export function Libraries({
     }
   };
 
-  const handleDelete = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (confirm('Are you sure you want to delete this library?')) {
-      onDelete(id);
-    }
+  const handleDelete = (id: string) => {
+    onDelete(id);
   };
 
   const handleScan = (id: string, e: React.MouseEvent) => {
@@ -145,8 +142,8 @@ export function Libraries({
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-2xl font-bold text-white">Bibliothèques</h2>
-          <p className="text-slate-400 mt-1">
+          <h2 className="text-2xl font-bold text-app-text">Bibliothèques</h2>
+          <p className="text-app-text-muted mt-1">
             Gérer les dossiers sources et assigner les profils de compression
           </p>
         </div>
@@ -163,26 +160,27 @@ export function Libraries({
           return (
             <Card 
               key={library.id} 
-              className="bg-slate-900 border-slate-800 cursor-pointer hover:border-slate-700 transition-colors group overflow-hidden"
+              className="bg-app-surface border-app-border cursor-pointer hover:border-app-border-light transition-colors group overflow-hidden"
               onClick={() => onSelectLibrary(library.id)}
             >
               <CardHeader className="pb-3">
                 <div className="flex items-start justify-between">
                   <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 bg-gradient-to-br from-purple-500 to-pink-600 rounded-lg flex items-center justify-center">
-                      <FolderOpen className="w-6 h-6 text-white" />
+                    <div className="w-12 h-12 bg-gradient-to-br from-app-purple to-app-purple/70 rounded-lg flex items-center justify-center">
+                      <FolderOpen className="w-6 h-6 text-app-text" />
                     </div>
                     <div className="min-w-0">
-                      <CardTitle className="text-white text-lg truncate">{library.name}</CardTitle>
-                      <p className="text-sm text-slate-400 truncate">{library.path}</p>
+                      <CardTitle className="text-app-text text-lg truncate">{library.name}</CardTitle>
+                      <p className="text-sm text-app-text-muted truncate">{library.path}</p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <div className="flex items-center gap-1 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
                     <Button 
                       variant="ghost" 
                       size="icon"
                       onClick={(e) => handleScan(library.id, e)}
-                      className="text-slate-400 hover:text-blue-400"
+                      className="text-app-text-muted hover:text-primary"
+                      aria-label="Scanner"
                       title="Scanner"
                     >
                       <RefreshCw className="w-4 h-4" />
@@ -191,7 +189,8 @@ export function Libraries({
                       variant="ghost" 
                       size="icon"
                       onClick={(e) => handleEdit(library, e)}
-                      className="text-slate-400 hover:text-white"
+                      className="text-app-text-muted hover:text-app-text"
+                      aria-label="Modifier"
                       title="Modifier"
                     >
                       <Edit2 className="w-4 h-4" />
@@ -199,8 +198,9 @@ export function Libraries({
                     <Button 
                       variant="ghost" 
                       size="icon"
-                      onClick={(e) => handleDelete(library.id, e)}
-                      className="text-slate-400 hover:text-red-400"
+                      onClick={(e) => { e.stopPropagation(); setDeleteTarget(library); }}
+                      className="text-app-text-muted hover:text-app-error"
+                      aria-label="Supprimer"
                       title="Supprimer"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -211,25 +211,25 @@ export function Libraries({
               <CardContent className="space-y-4">
                 {/* Description */}
                 {library.description && (
-                  <p className="text-sm text-slate-400 line-clamp-2">{library.description}</p>
+                  <p className="text-sm text-app-text-muted line-clamp-2">{library.description}</p>
                 )}
 
                 {/* Scanning indicator */}
                 {activeScans[library.id] && (
-                  <div className="bg-blue-500/10 border border-blue-500/20 rounded-lg p-3">
+                  <div className="bg-primary/10 border border-primary/20 rounded-lg p-3">
                     <div className="flex items-center gap-2 mb-2">
-                      <RefreshCw className="w-4 h-4 text-blue-400 animate-spin" />
-                      <span className="text-sm text-blue-400 font-medium">
+                      <RefreshCw className="w-4 h-4 text-primary animate-spin" />
+                      <span className="text-sm text-primary font-medium">
                         {activeScans[library.id].state === 'scanning' ? 'Scan en cours...' : 'Scan en attente...'}
                       </span>
                       {activeScans[library.id].progress > 0 && (
-                        <span className="text-xs text-blue-300 ml-auto">{activeScans[library.id].progress}%</span>
+                        <span className="text-xs text-primary/80 ml-auto">{activeScans[library.id].progress}%</span>
                       )}
                     </div>
                     {/* Progress bar */}
-                    <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                    <div className="w-full h-2 bg-muted rounded-full overflow-hidden">
                       <div
-                        className="h-full bg-gradient-to-r from-blue-500 to-cyan-400 rounded-full transition-all duration-500"
+                        className="h-full bg-gradient-to-r from-primary to-primary/70 rounded-full transition-all duration-500"
                         style={{ width: `${Math.max(activeScans[library.id].progress, 5)}%` }}
                       />
                     </div>
@@ -238,35 +238,35 @@ export function Libraries({
 
                 {/* Stats */}
                 <div className="grid grid-cols-4 gap-2">
-                  <div className="bg-slate-800/50 rounded-lg p-2 text-center">
-                    <div className="text-lg font-bold text-white">{stats.total}</div>
-                    <div className="text-xs text-slate-500">Total</div>
+                  <div className="bg-muted/50 rounded-lg p-2 text-center">
+                    <div className="text-lg font-bold text-app-text">{stats.total}</div>
+                    <div className="text-xs text-app-text-muted/80">Total</div>
                   </div>
-                  <div className="bg-slate-800/50 rounded-lg p-2 text-center">
-                    <div className="text-lg font-bold text-amber-400">{stats.UNTESTED + stats.SHOULD_COMPRESS + stats.FORCE_COMPRESS}</div>
-                    <div className="text-xs text-slate-500">En attente</div>
+                  <div className="bg-muted/50 rounded-lg p-2 text-center">
+                    <div className="text-lg font-bold text-app-warning">{stats.UNTESTED + stats.SHOULD_COMPRESS + stats.FORCE_COMPRESS}</div>
+                    <div className="text-xs text-app-text-muted/80">En attente</div>
                   </div>
-                  <div className="bg-slate-800/50 rounded-lg p-2 text-center">
-                    <div className="text-lg font-bold text-green-400">{stats.SIZE_OK}</div>
-                    <div className="text-xs text-slate-500">Taille OK</div>
+                  <div className="bg-muted/50 rounded-lg p-2 text-center">
+                    <div className="text-lg font-bold text-app-success">{stats.SIZE_OK}</div>
+                    <div className="text-xs text-app-text-muted/80">Taille OK</div>
                   </div>
-                  <div className="bg-slate-800/50 rounded-lg p-2 text-center">
-                    <div className="text-lg font-bold text-slate-400">{stats.BYPASSED}</div>
-                    <div className="text-xs text-slate-500">Exclues</div>
+                  <div className="bg-muted/50 rounded-lg p-2 text-center">
+                    <div className="text-lg font-bold text-app-text-muted">{stats.BYPASSED}</div>
+                    <div className="text-xs text-app-text-muted/80">Exclues</div>
                   </div>
                 </div>
 
                 {/* Assigned profiles */}
                 <div>
-                  <div className="text-xs text-slate-500 mb-2">Profils assignés :</div>
+                  <div className="text-xs text-app-text-muted/80 mb-2">Profils assignés :</div>
                   <div className="flex flex-wrap gap-1">
                     {library.profileIds.length === 0 ? (
-                      <span className="text-sm text-slate-500 italic">Aucun profil</span>
+                      <span className="text-sm text-app-text-muted/80 italic">Aucun profil</span>
                     ) : (
                       library.profileIds.map(pid => {
                         const profile = profiles.find(p => p.id === pid);
                         return profile ? (
-                          <Badge key={pid} variant="secondary" className="bg-blue-500/20 text-blue-400">
+                          <Badge key={pid} variant="secondary" className="bg-primary/20 text-primary">
                             {profile.name}
                           </Badge>
                         ) : null;
@@ -276,20 +276,20 @@ export function Libraries({
                 </div>
 
                 {/* Footer info */}
-                <div className="flex items-center justify-between pt-3 border-t border-slate-800 text-sm">
+                <div className="flex items-center justify-between pt-3 border-t border-app-border text-sm">
                   <div className="flex items-center gap-4">
-                    <span className="flex items-center gap-1 text-slate-400">
+                    <span className="flex items-center gap-1 text-app-text-muted">
                       <HardDrive className="w-4 h-4" />
                       {formatSize(library.totalSize)}
                     </span>
                     {library.autoScan && (
-                      <span className="flex items-center gap-1 text-green-400">
+                      <span className="flex items-center gap-1 text-app-success">
                         <Clock className="w-4 h-4" />
                         Auto ({library.scanInterval}min)
                       </span>
                     )}
                   </div>
-                  <ChevronRight className="w-5 h-5 text-slate-600" />
+                  <ChevronRight className="w-5 h-5 text-app-text-faint" />
                 </div>
               </CardContent>
             </Card>
@@ -299,9 +299,9 @@ export function Libraries({
 
       {/* Add/Edit Library Dialog */}
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-        <DialogContent className="max-w-lg bg-slate-900 border-slate-800">
+        <DialogContent className="max-w-lg bg-app-surface border-app-border">
           <DialogHeader>
-            <DialogTitle className="text-white">
+            <DialogTitle className="text-app-text">
               {editingLibrary ? 'Modifier la bibliothèque' : 'Nouvelle bibliothèque'}
             </DialogTitle>
           </DialogHeader>
@@ -314,7 +314,7 @@ export function Libraries({
                 value={formData.name}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                 placeholder="ex: Films"
-                className="bg-slate-800 border-slate-700 mt-1"
+                className="bg-muted border-app-border-light mt-1"
               />
             </div>
             
@@ -326,13 +326,13 @@ export function Libraries({
                   value={formData.path}
                   onChange={(e) => setFormData({ ...formData, path: e.target.value })}
                   placeholder="/media/films"
-                  className="bg-slate-800 border-slate-700 flex-1"
+                  className="bg-muted border-app-border-light flex-1"
                 />
                 <Button 
                   type="button" 
                   variant="secondary"
                   onClick={() => setIsFileBrowserOpen(true)}
-                  className="bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
+                  className="bg-muted hover:bg-app-border-light text-app-text-secondary border border-app-border-light"
                 >
                   <FolderOpen className="w-4 h-4 mr-2" />
                   Parcourir
@@ -347,13 +347,13 @@ export function Libraries({
                 value={formData.description}
                 onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                 placeholder="Description optionnelle..."
-                className="bg-slate-800 border-slate-700 mt-1"
+                className="bg-muted border-app-border-light mt-1"
               />
             </div>
 
             <div>
               <Label>Profils de compression</Label>
-              <div className="mt-2 space-y-2 max-h-40 overflow-y-auto p-2 bg-slate-950 rounded-md border border-slate-800">
+              <div className="mt-2 space-y-2 max-h-40 overflow-y-auto p-2 bg-app-base rounded-md border border-app-border">
                 {profiles.map(profile => (
                   <div key={profile.id} className="flex items-center gap-2">
                     <Checkbox
@@ -370,18 +370,18 @@ export function Libraries({
                         }
                       }}
                     />
-                    <Label htmlFor={`profile-${profile.id}`} className="text-sm cursor-pointer text-slate-300 hover:text-white">
+                    <Label htmlFor={`profile-${profile.id}`} className="text-sm cursor-pointer text-app-text-secondary hover:text-app-text">
                       {profile.name}
                     </Label>
                   </div>
                 ))}
                 {profiles.length === 0 && (
-                  <p className="text-sm text-slate-500 italic">Aucun profil disponible</p>
+                  <p className="text-sm text-app-text-muted/80 italic">Aucun profil disponible</p>
                 )}
               </div>
             </div>
 
-            <div className="flex items-center justify-between pt-4 border-t border-slate-800">
+            <div className="flex items-center justify-between pt-4 border-t border-app-border">
               <div className="flex items-center gap-2">
                 <Switch
                   id="auto-scan"
@@ -394,15 +394,15 @@ export function Libraries({
               </div>
               {formData.autoScan && (
                 <div className="flex items-center gap-2">
-                  <Label className="text-sm text-slate-400">Toutes les</Label>
+                  <Label className="text-sm text-app-text-muted">Toutes les</Label>
                   <Input
                     type="number"
                     min="1"
                     value={formData.scanInterval}
                     onChange={(e) => setFormData({ ...formData, scanInterval: parseInt(e.target.value) || 60 })}
-                    className="w-20 bg-slate-800 border-slate-700 text-center"
+                    className="w-20 bg-muted border-app-border-light text-center"
                   />
-                  <Label className="text-sm text-slate-400">min</Label>
+                  <Label className="text-sm text-app-text-muted">min</Label>
                 </div>
               )}
             </div>
@@ -410,13 +410,13 @@ export function Libraries({
 
           <DialogFooter>
             {saveError && (
-              <p className="text-sm text-red-400 mr-auto">{saveError}</p>
+              <p className="text-sm text-app-error mr-auto">{saveError}</p>
             )}
-            <Button variant="outline" onClick={() => setIsDialogOpen(false)} className="border-slate-700 hover:bg-slate-800">
+            <Button variant="outline" onClick={() => setIsDialogOpen(false)} className="border-app-border-light hover:bg-muted">
               <X className="w-4 h-4 mr-2" />
               Annuler
             </Button>
-            <Button onClick={handleSave} disabled={saving} className="bg-blue-600 hover:bg-blue-700 text-white">
+            <Button onClick={handleSave} disabled={saving} className="bg-primary hover:bg-primary text-app-text">
               <Save className="w-4 h-4 mr-2" />
               {editingLibrary ? 'Mettre à jour' : 'Créer'}
             </Button>
@@ -426,9 +426,9 @@ export function Libraries({
 
       {/* File Browser Dialog (separated to avoid Radix z-index conflicts) */}
       <Dialog open={isFileBrowserOpen} onOpenChange={setIsFileBrowserOpen}>
-        <DialogContent className="max-w-2xl bg-slate-900 border-slate-800">
+        <DialogContent className="max-w-2xl bg-app-surface border-app-border">
           <DialogHeader>
-            <DialogTitle className="text-white">Sélectionner le dossier source</DialogTitle>
+            <DialogTitle className="text-app-text">Sélectionner le dossier source</DialogTitle>
           </DialogHeader>
           <div className="py-4">
             <FileBrowser 
@@ -441,6 +441,17 @@ export function Libraries({
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* Delete confirmation dialog */}
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}
+        title="Supprimer la bibliothèque"
+        description={`Voulez-vous vraiment supprimer « ${deleteTarget?.name} » ? Les vidéos référencées seront également supprimées de la base de données.`}
+        confirmLabel="Supprimer"
+        variant="destructive"
+        onConfirm={() => { if (deleteTarget) handleDelete(deleteTarget.id); }}
+      />
     </div>
   );
 }

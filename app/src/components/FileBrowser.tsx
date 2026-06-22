@@ -54,34 +54,35 @@ export function FileBrowser({ onSelect, initialPath = '/' }: FileBrowserProps) {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-2 p-2 bg-slate-800 rounded-md border border-slate-700">
+      <div className="flex items-center gap-2 p-2 bg-muted rounded-md border border-app-border-light">
         <Button 
           variant="ghost" 
           size="sm" 
           onClick={() => fetchPath(getParentPath(currentPath))}
           disabled={currentPath === '/'}
-          className="h-8 w-8 p-0 text-slate-300 hover:text-white"
+          className="h-8 w-8 p-0 text-app-text-secondary hover:text-app-text"
+          aria-label="Remonter au dossier parent"
         >
           <ChevronLeft className="w-4 h-4" />
         </Button>
-        <span className="text-sm font-mono text-slate-300 truncate flex-1" title={currentPath}>
+        <span className="text-sm font-mono text-app-text-secondary truncate flex-1" title={currentPath}>
           {currentPath}
         </span>
       </div>
       
-      <div className="border border-slate-700 rounded-md h-[400px] overflow-y-auto bg-slate-950">
+      <div className="border border-app-border-light rounded-md h-[400px] overflow-y-auto bg-app-base">
         {loading ? (
-          <div className="p-4 text-center text-slate-500 text-sm">Chargement...</div>
+          <div className="p-4 text-center text-app-text-muted/80 text-sm">Chargement...</div>
         ) : error ? (
-          <div className="p-4 text-center text-red-400 text-sm">{error}</div>
+          <div className="p-4 text-center text-app-error text-sm">{error}</div>
         ) : items.length === 0 ? (
-          <div className="p-4 text-center text-slate-500 text-sm">Dossier vide</div>
+          <div className="p-4 text-center text-app-text-muted/80 text-sm">Dossier vide</div>
         ) : (
           <div className="py-1">
             {items.map((item) => (
               <div 
                 key={item.path}
-                className="flex items-center px-3 py-2 cursor-pointer hover:bg-slate-800 transition-colors"
+                className="flex items-center px-3 py-2 cursor-pointer hover:bg-muted transition-colors"
                 onClick={() => {
                   if (item.isDirectory) {
                     fetchPath(item.path);
@@ -89,18 +90,18 @@ export function FileBrowser({ onSelect, initialPath = '/' }: FileBrowserProps) {
                 }}
               >
                 {item.isDirectory ? (
-                  <Folder className="w-4 h-4 mr-3 flex-shrink-0 text-blue-400 fill-blue-400/20" />
+                  <Folder className="w-4 h-4 mr-3 flex-shrink-0 text-primary fill-primary/20" />
                 ) : (
-                  <File className="w-4 h-4 mr-3 flex-shrink-0 text-slate-500" />
+                  <File className="w-4 h-4 mr-3 flex-shrink-0 text-app-text-muted/80" />
                 )}
-                <span className="text-sm text-slate-300 truncate select-none">{item.name}</span>
+                <span className="text-sm text-app-text-secondary truncate select-none">{item.name}</span>
               </div>
             ))}
           </div>
         )}
       </div>
       
-      <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+      <div className="flex justify-end gap-2 pt-2 border-t border-app-border">
         <Button 
           onClick={() => onSelect(currentPath)}
           className="w-full sm:w-auto"

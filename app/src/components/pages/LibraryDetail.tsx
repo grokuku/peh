@@ -3,7 +3,7 @@ import {
   ArrowLeft, Film, Clock, Monitor, CheckCircle, XCircle, AlertCircle,
   Loader2, Ban, Play, Search, Filter, MoreHorizontal,
   ArrowUpDown, ArrowUp, ArrowDown, ChevronLeft, ChevronRight,
-  RotateCcw, Undo2, Trash2, RefreshCw, Edit2
+  RotateCcw, Undo2, Trash2, RefreshCw, Home
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
@@ -16,6 +16,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Link } from 'react-router-dom';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import type { Library, CompressionProfile } from '@/types';
 
 interface LibraryDetailProps {
@@ -74,6 +76,8 @@ export function LibraryDetail({
   const [selectedVideos, setSelectedVideos] = useState<Set<string>>(new Set());
   const [isBypassDialogOpen, setIsBypassDialogOpen] = useState(false);
   const [bypassReason, setBypassReason] = useState('');
+  const [deleteLibraryTarget, setDeleteLibraryTarget] = useState(false);
+  const [deleteVideoTarget, setDeleteVideoTarget] = useState<string | null>(null);
 
   const fetchStats = useCallback(async () => {
     try {
@@ -148,8 +152,8 @@ export function LibraryDetail({
   };
 
   const SortIcon = ({ field }: { field: string }) => {
-    if (sortBy !== field) return <ArrowUpDown className="w-3 h-3 ml-2 text-slate-600" />;
-    return sortOrder === 'asc' ? <ArrowUp className="w-3 h-3 ml-2 text-blue-400" /> : <ArrowDown className="w-3 h-3 ml-2 text-blue-400" />;
+    if (sortBy !== field) return <ArrowUpDown className="w-3 h-3 ml-2 text-app-text-faint" />;
+    return sortOrder === 'asc' ? <ArrowUp className="w-3 h-3 ml-2 text-primary" /> : <ArrowDown className="w-3 h-3 ml-2 text-primary" />;
   };
 
   const formatDuration = (seconds: number) => {
@@ -165,16 +169,16 @@ export function LibraryDetail({
   const getStatusBadge = (status: string, bypassReason?: string | null) => {
     switch (status) {
       case 'UNTESTED':
-        return <Badge className="bg-slate-500/20 text-slate-400 border-slate-500/30">En attente scan</Badge>;
+        return <Badge className="bg-muted/50 text-app-text-muted border-app-border-light">En attente scan</Badge>;
       case 'SIZE_OK':
-        return <Badge className="bg-green-500/20 text-green-400 border-green-500/30"><CheckCircle className="w-3 h-3 mr-1" />Taille OK</Badge>;
+        return <Badge className="bg-app-success/20 text-app-success border-app-success/30"><CheckCircle className="w-3 h-3 mr-1" />Taille OK</Badge>;
       case 'SHOULD_COMPRESS':
-        return <Badge className="bg-amber-500/20 text-amber-400 border-amber-500/30"><AlertCircle className="w-3 h-3 mr-1" />À compresser</Badge>;
+        return <Badge className="bg-app-warning/20 text-app-warning border-app-warning/30"><AlertCircle className="w-3 h-3 mr-1" />À compresser</Badge>;
       case 'COMPRESSING':
-        return <Badge className="bg-blue-500/20 text-blue-400 border-blue-500/30"><Loader2 className="w-3 h-3 mr-1 animate-spin" />En cours</Badge>;
+        return <Badge className="bg-primary/20 text-primary border-primary/30"><Loader2 className="w-3 h-3 mr-1 animate-spin" />En cours</Badge>;
       case 'BYPASSED':
         return (
-          <Badge className="bg-slate-500/20 text-slate-400 border-slate-500/30">
+          <Badge className="bg-muted/50 text-app-text-muted border-app-border-light">
             <Ban className="w-3 h-3 mr-1" />
             Bypassée
             {bypassReason && (
@@ -183,9 +187,9 @@ export function LibraryDetail({
           </Badge>
         );
       case 'FORCE_COMPRESS':
-        return <Badge className="bg-purple-500/20 text-purple-400 border-purple-500/30">Forcée</Badge>;
+        return <Badge className="bg-app-purple/20 text-app-purple border-app-purple/30">Forcée</Badge>;
       case 'ERROR':
-        return <Badge className="bg-red-500/20 text-red-400 border-red-500/30"><XCircle className="w-3 h-3 mr-1" />Erreur</Badge>;
+        return <Badge className="bg-app-error/20 text-app-error border-app-error/30"><XCircle className="w-3 h-3 mr-1" />Erreur</Badge>;
       default:
         return <Badge variant="outline">{status}</Badge>;
     }
@@ -227,27 +231,36 @@ export function LibraryDetail({
 
   return (
     <div className="space-y-6">
-      {/* Header */}
+      {/* Breadcrumb + Header */}
+      <div className="flex items-center gap-2 text-sm text-app-text-muted/80 mb-2">
+        <Link
+          to="/libraries"
+          className="hover:text-app-text-secondary transition-colors flex items-center gap-1"
+          aria-label="Retour aux bibliothèques"
+        >
+          <Home className="w-3 h-3" /> Bibliothèques
+        </Link>
+        <ChevronRight className="w-3 h-3" />
+        <span className="text-app-text-secondary truncate">{library.name}</span>
+      </div>
       <div className="flex items-center gap-4">
-        <Button variant="outline" size="icon" onClick={onBack}>
+        <Button variant="outline" size="icon" onClick={onBack} aria-label="Retour">
           <ArrowLeft className="w-4 h-4" />
         </Button>
         <div className="flex-1">
-          <h2 className="text-2xl font-bold text-white">{library.name}</h2>
-          <p className="text-slate-400 text-sm">{library.path} • {formatSize(stats.totalSize)}</p>
+          <h2 className="text-2xl font-bold text-app-text">{library.name}</h2>
+          <p className="text-app-text-muted text-sm">{library.path} • {formatSize(stats.totalSize)}</p>
         </div>
-        <Button variant="outline" size="icon" onClick={() => onScanLibrary(library.id)} title="Scanner">
+        <Button variant="outline" size="icon" onClick={() => onScanLibrary(library.id)} title="Scanner" aria-label="Scanner la bibliothèque">
           <RefreshCw className="w-4 h-4" />
-        </Button>
-        <Button variant="outline" size="icon" onClick={onBack} title="Modifier">
-          <Edit2 className="w-4 h-4" />
         </Button>
         <Button 
           variant="outline" 
           size="icon" 
-          onClick={() => { if (confirm('Supprimer cette bibliothèque ?')) { onDeleteLibrary(library.id); onBack(); } }}
-          className="text-red-400 hover:text-red-300"
-          title="Supprimer"
+          onClick={() => setDeleteLibraryTarget(true)}
+          className="text-app-error hover:text-app-error/80"
+          title="Supprimer" 
+          aria-label="Supprimer la bibliothèque"
         >
           <Trash2 className="w-4 h-4" />
         </Button>
@@ -255,29 +268,30 @@ export function LibraryDetail({
 
       {/* Stats Cards */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-        <Card className="bg-slate-900 border-slate-800"><CardContent className="pt-4"><div className="text-2xl font-bold text-white">{stats.total}</div><div className="text-xs text-slate-500">Total vidéos</div></CardContent></Card>
-        <Card className="bg-slate-900 border-slate-800"><CardContent className="pt-4"><div className="text-2xl font-bold text-amber-400">{stats.pending}</div><div className="text-xs text-slate-500">En attente / À traiter</div></CardContent></Card>
-        <Card className="bg-slate-900 border-slate-800"><CardContent className="pt-4"><div className="text-2xl font-bold text-blue-400">{stats.compressing}</div><div className="text-xs text-slate-500">En cours</div></CardContent></Card>
-        <Card className="bg-slate-900 border-slate-800"><CardContent className="pt-4"><div className="text-2xl font-bold text-green-400">{stats.compressed}</div><div className="text-xs text-slate-500">Compressées / Taille OK</div></CardContent></Card>
-        <Card className="bg-slate-900 border-slate-800"><CardContent className="pt-4"><div className="text-2xl font-bold text-slate-400">{stats.bypassed}</div><div className="text-xs text-slate-500">Bypassées</div></CardContent></Card>
+        <Card className="bg-app-surface border-app-border"><CardContent className="pt-4"><div className="text-2xl font-bold text-app-text">{stats.total}</div><div className="text-xs text-app-text-muted/80">Total vidéos</div></CardContent></Card>
+        <Card className="bg-app-surface border-app-border"><CardContent className="pt-4"><div className="text-2xl font-bold text-app-warning">{stats.pending}</div><div className="text-xs text-app-text-muted/80">En attente / À traiter</div></CardContent></Card>
+        <Card className="bg-app-surface border-app-border"><CardContent className="pt-4"><div className="text-2xl font-bold text-primary">{stats.compressing}</div><div className="text-xs text-app-text-muted/80">En cours</div></CardContent></Card>
+        <Card className="bg-app-surface border-app-border"><CardContent className="pt-4"><div className="text-2xl font-bold text-app-success">{stats.compressed}</div><div className="text-xs text-app-text-muted/80">Compressées / Taille OK</div></CardContent></Card>
+        <Card className="bg-app-surface border-app-border"><CardContent className="pt-4"><div className="text-2xl font-bold text-app-text-muted">{stats.bypassed}</div><div className="text-xs text-app-text-muted/80">Bypassées</div></CardContent></Card>
       </div>
 
       {/* Filters Toolbar */}
-      <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between bg-slate-900/50 p-4 rounded-lg border border-slate-800">
+      <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between bg-app-surface/50 p-4 rounded-lg border border-app-border">
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-app-text-muted/80" />
             <Input
               placeholder="Rechercher..."
+              aria-label="Rechercher une vidéo"
               value={searchQuery}
               onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
-              className="pl-9 w-48 bg-slate-800 border-slate-700 h-9 text-sm"
+              className="pl-9 w-48 bg-muted border-app-border-light h-9 text-sm"
             />
           </div>
           
           <Select value={statusFilter} onValueChange={(v) => { setStatusFilter(v); setPage(1); }}>
-            <SelectTrigger className="w-40 bg-slate-800 border-slate-700 h-9">
-              <Filter className="w-3 h-3 mr-2 text-slate-400" />
+            <SelectTrigger className="w-40 bg-muted border-app-border-light h-9">
+              <Filter className="w-3 h-3 mr-2 text-app-text-muted" />
               <SelectValue placeholder="Statut" />
             </SelectTrigger>
             <SelectContent>
@@ -293,7 +307,7 @@ export function LibraryDetail({
           </Select>
 
           <Select value={codecFilter} onValueChange={(v) => { setCodecFilter(v); setPage(1); }}>
-            <SelectTrigger className="w-32 bg-slate-800 border-slate-700 h-9">
+            <SelectTrigger className="w-32 bg-muted border-app-border-light h-9">
               <SelectValue placeholder="Codec" />
             </SelectTrigger>
             <SelectContent>
@@ -305,7 +319,7 @@ export function LibraryDetail({
           </Select>
 
           <Select value={compressedFilter} onValueChange={(v) => { setCompressedFilter(v); setPage(1); }}>
-            <SelectTrigger className="w-36 bg-slate-800 border-slate-700 h-9">
+            <SelectTrigger className="w-36 bg-muted border-app-border-light h-9">
               <SelectValue placeholder="Déjà compressé" />
             </SelectTrigger>
             <SelectContent>
@@ -318,40 +332,40 @@ export function LibraryDetail({
 
         {selectedVideos.size > 0 && (
           <div className="flex items-center gap-2">
-            <span className="text-sm text-slate-400 mr-2">{selectedVideos.size} sélectionnée(s)</span>
+            <span className="text-sm text-app-text-muted mr-2">{selectedVideos.size} sélectionnée(s)</span>
             <Button variant="outline" size="sm" onClick={() => setIsBypassDialogOpen(true)} className="gap-2 h-9">
               <Ban className="w-4 h-4" /> Exclure
             </Button>
             <Button variant="outline" size="sm" onClick={() => handleActionAndRefresh(() => onSetOverrideBulk([...selectedVideos], 'FORCE_COMPRESS').then(() => setSelectedVideos(new Set())))} className="gap-2 h-9">
-              <CheckCircle className="w-4 h-4" /> Réinclure
+              <Play className="w-4 h-4" /> Forcer l'encodage
             </Button>
           </div>
         )}
       </div>
 
       {/* Table */}
-      <Card className="bg-slate-900 border-slate-800">
+      <Card className="bg-app-surface border-app-border">
         <CardContent className="p-0">
           <div className="overflow-x-auto min-h-[400px]">
             <Table>
               <TableHeader>
-                <TableRow className="border-slate-800 hover:bg-transparent">
+                <TableRow className="border-app-border hover:bg-transparent">
                   <TableHead className="w-12">
                     <Checkbox 
                       checked={serverVideos.length > 0 && serverVideos.every(v => selectedVideos.has(v.id))}
                       onCheckedChange={toggleSelectAll}
                     />
                   </TableHead>
-                  <TableHead onClick={() => handleSort('filename')} className="cursor-pointer hover:bg-slate-800/50">
+                  <TableHead onClick={() => handleSort('filename')} className="cursor-pointer hover:bg-muted/50">
                     <div className="flex items-center">Vidéo <SortIcon field="filename" /></div>
                   </TableHead>
-                  <TableHead onClick={() => handleSort('status')} className="cursor-pointer hover:bg-slate-800/50">
+                  <TableHead onClick={() => handleSort('status')} className="cursor-pointer hover:bg-muted/50">
                     <div className="flex items-center">Statut <SortIcon field="status" /></div>
                   </TableHead>
-                  <TableHead onClick={() => handleSort('originalSizeBytes')} className="cursor-pointer hover:bg-slate-800/50">
+                  <TableHead onClick={() => handleSort('originalSizeBytes')} className="cursor-pointer hover:bg-muted/50">
                     <div className="flex items-center">Taille <SortIcon field="originalSizeBytes" /></div>
                   </TableHead>
-                  <TableHead onClick={() => handleSort('duration')} className="cursor-pointer hover:bg-slate-800/50">
+                  <TableHead onClick={() => handleSort('duration')} className="cursor-pointer hover:bg-muted/50">
                     <div className="flex items-center">Durée <SortIcon field="duration" /></div>
                   </TableHead>
                   <TableHead>Résolution</TableHead>
@@ -361,23 +375,23 @@ export function LibraryDetail({
               </TableHeader>
               <TableBody>
                 {isLoading ? (
-                  <TableRow><TableCell colSpan={8} className="text-center py-12 text-slate-500"><Loader2 className="w-8 h-8 animate-spin mx-auto mb-2" />Chargement...</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={8} className="text-center py-12 text-app-text-muted/80"><Loader2 className="w-8 h-8 animate-spin mx-auto mb-2" />Chargement...</TableCell></TableRow>
                 ) : serverVideos.length === 0 ? (
-                  <TableRow><TableCell colSpan={8} className="text-center py-12 text-slate-500"><Film className="w-8 h-8 mx-auto mb-2 opacity-50" />Aucune vidéo trouvée</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={8} className="text-center py-12 text-app-text-muted/80"><Film className="w-8 h-8 mx-auto mb-2 opacity-50" />Aucune vidéo trouvée</TableCell></TableRow>
                 ) : (
                   serverVideos.map((video) => (
-                    <TableRow key={video.id} className="border-slate-800 hover:bg-slate-800/50">
+                    <TableRow key={video.id} className="border-app-border hover:bg-muted/50">
                       <TableCell>
                         <Checkbox checked={selectedVideos.has(video.id)} onCheckedChange={() => toggleSelectVideo(video.id)} />
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 bg-slate-800 rounded-lg flex items-center justify-center flex-shrink-0">
-                            <Film className="w-5 h-5 text-slate-400" />
+                          <div className="w-10 h-10 bg-muted rounded-lg flex items-center justify-center flex-shrink-0">
+                            <Film className="w-5 h-5 text-app-text-muted" />
                           </div>
                           <div className="min-w-0">
-                            <p className="font-medium text-white truncate max-w-sm" title={video.filename}>{video.filename}</p>
-                            <p className="text-xs text-slate-500">
+                            <p className="font-medium text-app-text truncate max-w-sm" title={video.filename}>{video.filename}</p>
+                            <p className="text-xs text-app-text-muted/80">
                               {video.videoCodec?.toUpperCase() || 'Inconnu'} • {video.seriesTitle ? `${video.seriesTitle}${video.season != null ? ` S${video.season}` : ''}${video.episode != null ? `E${video.episode}` : ''}` : 'Film'}
                             </p>
                           </div>
@@ -385,36 +399,36 @@ export function LibraryDetail({
                       </TableCell>
                       <TableCell>{getStatusBadge(video.status, video.bypassReason)}</TableCell>
                       <TableCell>
-                        <div className="text-sm text-white">{formatSize(video.originalSizeBytes)}</div>
+                        <div className="text-sm text-app-text">{formatSize(video.originalSizeBytes)}</div>
                         {video.compressedSizeBytes && (
-                          <div className="text-xs text-green-400">→ {formatSize(video.compressedSizeBytes)}</div>
+                          <div className="text-xs text-app-success">→ {formatSize(video.compressedSizeBytes)}</div>
                         )}
                       </TableCell>
                       <TableCell>
-                        <div className="flex items-center gap-1 text-sm text-slate-300">
-                          <Clock className="w-4 h-4 text-slate-500" />
+                        <div className="flex items-center gap-1 text-sm text-app-text-secondary">
+                          <Clock className="w-4 h-4 text-app-text-muted/80" />
                           {formatDuration(video.duration)}
                         </div>
                       </TableCell>
                       <TableCell>
-                        <div className="flex items-center gap-1 text-sm text-slate-300">
-                          <Monitor className="w-4 h-4 text-slate-500" />
+                        <div className="flex items-center gap-1 text-sm text-app-text-secondary">
+                          <Monitor className="w-4 h-4 text-app-text-muted/80" />
                           {video.width ? `${video.width}x${video.height}` : '-'}
                         </div>
                       </TableCell>
                       <TableCell>
-                        <div className="text-sm text-slate-400">
+                        <div className="text-sm text-app-text-muted">
                           {video.matchedProfileId ? (
-                            <Badge variant="secondary" className="bg-slate-800">{getProfileName(video.matchedProfileId)}</Badge>
+                            <Badge variant="secondary" className="bg-muted">{getProfileName(video.matchedProfileId)}</Badge>
                           ) : '-'}
                         </div>
                       </TableCell>
                       <TableCell>
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="icon" className="text-slate-400"><MoreHorizontal className="w-4 h-4" /></Button>
+                            <Button variant="ghost" size="icon" className="text-app-text-muted" aria-label="Actions sur la vidéo" title="Actions"><MoreHorizontal className="w-4 h-4" /></Button>
                           </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="bg-slate-800 border-slate-700">
+                          <DropdownMenuContent align="end" className="bg-muted border-app-border-light">
                             {video.status === 'ERROR' && (
                               <DropdownMenuItem onClick={() => handleActionAndRefresh(() => onRetryVideo(video.id))}>
                                 <RotateCcw className="w-4 h-4 mr-2" /> Réessayer
@@ -436,13 +450,13 @@ export function LibraryDetail({
                               </DropdownMenuItem>
                             ) : (
                               <DropdownMenuItem onClick={() => handleActionAndRefresh(() => onSetOverride(video.id, 'FORCE_COMPRESS'))}>
-                                <CheckCircle className="w-4 h-4 mr-2" /> Réinclure
+                                <Play className="w-4 h-4 mr-2" /> Forcer l'encodage
                               </DropdownMenuItem>
                             )}
                             <DropdownMenuSeparator />
                             <DropdownMenuItem 
-                              onClick={() => handleActionAndRefresh(() => onDeleteVideo(video.id))}
-                              className="text-red-400 focus:text-red-300"
+                              onClick={() => setDeleteVideoTarget(video.id)}
+                              className="text-app-error focus:text-app-error/80"
                             >
                               <Trash2 className="w-4 h-4 mr-2" /> Supprimer
                             </DropdownMenuItem>
@@ -457,16 +471,16 @@ export function LibraryDetail({
           </div>
           
           {/* Pagination Controls */}
-          <div className="flex items-center justify-between px-4 py-3 border-t border-slate-800 bg-slate-900/50">
-            <div className="text-sm text-slate-400">
+          <div className="flex items-center justify-between px-4 py-3 border-t border-app-border bg-app-surface/50">
+            <div className="text-sm text-app-text-muted">
               Affichage de {totalVideos === 0 ? 0 : (page - 1) * limit + 1} à {Math.min(page * limit, totalVideos)} sur {totalVideos}
             </div>
             <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1}>
+              <Button variant="outline" size="sm" onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1} aria-label="Page précédente">
                 <ChevronLeft className="w-4 h-4" />
               </Button>
-              <span className="text-sm text-slate-300 mx-2">Page {page} / {totalPages}</span>
-              <Button variant="outline" size="sm" onClick={() => setPage(p => Math.min(totalPages, p + 1))} disabled={page >= totalPages}>
+              <span className="text-sm text-app-text-secondary mx-2">Page {page} / {totalPages}</span>
+              <Button variant="outline" size="sm" onClick={() => setPage(p => Math.min(totalPages, p + 1))} disabled={page >= totalPages} aria-label="Page suivante">
                 <ChevronRight className="w-4 h-4" />
               </Button>
             </div>
@@ -476,8 +490,8 @@ export function LibraryDetail({
 
       {/* Dialogue Exclusion */}
       <Dialog open={isBypassDialogOpen} onOpenChange={setIsBypassDialogOpen}>
-        <DialogContent className="bg-slate-900 border-slate-800">
-          <DialogHeader><DialogTitle className="text-white">Exclure {selectedVideos.size} vidéo(s)</DialogTitle></DialogHeader>
+        <DialogContent className="bg-app-surface border-app-border">
+          <DialogHeader><DialogTitle className="text-app-text">Exclure {selectedVideos.size} vidéo(s)</DialogTitle></DialogHeader>
           <div className="py-4">
             <Label htmlFor="bypass-reason">Raison (optionnelle)</Label>
             <Input
@@ -485,7 +499,7 @@ export function LibraryDetail({
               value={bypassReason}
               onChange={(e) => setBypassReason(e.target.value)}
               placeholder="ex: Qualité déjà optimale"
-              className="bg-slate-800 border-slate-700 mt-2"
+              className="bg-muted border-app-border-light mt-2"
             />
           </div>
           <DialogFooter>
@@ -496,6 +510,28 @@ export function LibraryDetail({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Delete library confirmation */}
+      <ConfirmDialog
+        open={deleteLibraryTarget}
+        onOpenChange={setDeleteLibraryTarget}
+        title="Supprimer la bibliothèque"
+        description={`Voulez-vous vraiment supprimer « ${library.name} » ? Les vidéos référencées seront également supprimées de la base de données.`}
+        confirmLabel="Supprimer"
+        variant="destructive"
+        onConfirm={() => { onDeleteLibrary(library.id); onBack(); }}
+      />
+
+      {/* Delete video confirmation */}
+      <ConfirmDialog
+        open={deleteVideoTarget !== null}
+        onOpenChange={(open) => { if (!open) setDeleteVideoTarget(null); }}
+        title="Supprimer la vidéo"
+        description="Voulez-vous vraiment supprimer cette vidéo de la base de données ? Le fichier sur le disque ne sera pas affecté."
+        confirmLabel="Supprimer"
+        variant="destructive"
+        onConfirm={() => { if (deleteVideoTarget) handleActionAndRefresh(() => onDeleteVideo(deleteVideoTarget)); }}
+      />
     </div>
   );
 }

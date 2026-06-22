@@ -30,6 +30,7 @@ export function useAppState() {
   const [profiles, setProfiles] = useState<CompressionProfile[]>([]);
   const [libraries, setLibraries] = useState<Library[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
   
   const [globalStats, setGlobalStats] = useState<GlobalStats>({
     total: 0,
@@ -72,6 +73,8 @@ export function useAppState() {
       const message = err instanceof Error ? err.message : 'Error loading initial data';
       console.error(message, err);
       if (!silent) setError(message);
+    } finally {
+      setIsLoading(false);
     }
   }, []);
 
@@ -369,6 +372,7 @@ export function useAppState() {
     globalStats,
     libraryStats,
     error,
+    isLoading,
     clearError,
     // Profile actions
     addProfile,
