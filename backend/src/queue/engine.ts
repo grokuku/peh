@@ -31,7 +31,7 @@ verifyRedisConnection().catch(() => {});
 async function verifyRedisConnection() {
     try {
         const client = await encodeQueue.client;
-        await client.ping();
+        await (client as any).ping();
         console.log(`[Engine] Redis connection verified at ${redisConnection.host}:${redisConnection.port}`);
     } catch (err: any) {
         console.error(`[Engine] Redis connection failed at ${redisConnection.host}:${redisConnection.port}:`, err.message);
