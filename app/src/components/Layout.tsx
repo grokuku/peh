@@ -30,7 +30,7 @@ export function Layout({ children, currentPage, onPageChange }: LayoutProps) {
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
   return (
-    <div className="min-h-screen bg-slate-950 flex">
+    <div className="h-screen bg-slate-950 flex">
       {/* Sidebar */}
       <aside 
         className={`${sidebarOpen ? 'w-64' : 'w-16'} 
@@ -58,7 +58,7 @@ export function Layout({ children, currentPage, onPageChange }: LayoutProps) {
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 py-4 px-2 space-y-1">
+        <nav className="flex-1 py-4 px-2 space-y-1 min-h-0">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = currentPage === item.id;
@@ -99,7 +99,7 @@ export function Layout({ children, currentPage, onPageChange }: LayoutProps) {
       </aside>
 
       {/* Main Content */}
-      <main className="flex-1 flex flex-col min-w-0">
+      <main className="flex-1 flex flex-col min-w-0 min-h-0">
         {/* Top Bar */}
         <header className="h-16 bg-slate-900/50 border-b border-slate-800 flex items-center justify-between px-6">
           <h1 className="text-xl font-semibold text-white">

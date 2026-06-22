@@ -14,6 +14,7 @@ import {
   ChevronDown,
   ChevronUp,
   FileText,
+  Trash2,
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -91,8 +92,37 @@ export function EncodingMonitor() {
 
   const formatTime = (ts: number | null) => {
     if (!ts) return '-';
-    return new Date(ts).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    return new Date(ts).toLocaleDateString('fr-FR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
   };
+
+  const removeJob = useCallback(async (jobId: string) => {
+    try {
+      const res = await fetch(`/api/jobs/${jobId}`, { method: 'DELETE' });
+      if (res.ok) {
+        await fetchJobs();
+      }
+    } catch (err) {
+      console.error('Failed to remove job:', err);
+    }
+  }, [fetchJobs]);
+
+  const clearFailedJobs = useCallback(async () => {
+    try {
+      const res = await fetch('/api/jobs?state=failed&limit=5000', { method: 'DELETE' });
+      if (res.ok) {
+        await fetchJobs();
+      }
+    } catch (err) {
+      console.error('Failed to clear failed jobs:', err);
+    }
+  }, [fetchJobs]);
 
   const formatDuration = (start: number | null, end: number | null) => {
     if (!start) return '-';
@@ -208,6 +238,11 @@ export function EncodingMonitor() {
           <Button variant="ghost" size="sm" onClick={() => setFilter('all')} className="text-xs h-6 px-2">
             Effacer
           </Button>
+          {filter === 'failed' && counts.failed > 0 && (
+            <Button variant="ghost" size="sm" onClick={clearFailedJobs} className="text-xs h-6 px-2 text-red-400 hover:text-red-300">
+              <Trash2 className="w-3 h-3 mr-1" />Tout supprimer ({counts.failed})
+            </Button>
+          )}
         </div>
       )}
 
@@ -234,6 +269,7 @@ export function EncodingMonitor() {
                   <th className="text-left px-4 py-3 text-slate-400 font-medium">Statut</th>
                   <th className="text-left px-4 py-3 text-slate-400 font-medium hidden lg:table-cell">Début</th>
                   <th className="text-left px-4 py-3 text-slate-400 font-medium hidden lg:table-cell">Durée</th>
+                  <th className="text-left px-4 py-3 text-slate-400 font-medium w-12">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -279,10 +315,23 @@ export function EncodingMonitor() {
                       <td className="px-4 py-3 text-slate-400 hidden lg:table-cell">
                         {formatDuration(job.processedOn, job.finishedOn)}
                       </td>
+                      <td className="px-4 py-3">
+                        {job.state === 'failed' && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={(e) => { e.stopPropagation(); removeJob(job.jobId); }}
+                            className="text-red-400 hover:text-red-300 hover:bg-red-500/10 h-8 w-8"
+                            title="Supprimer ce job"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </Button>
+                        )}
+                      </td>
                     </tr>
                     {(expandedJob === job.jobId && (job.video?.lastEncodeOutput || job.video?.encodeError || job.failedReason)) && (
                       <tr key={`${job.jobId}-detail`} className="bg-slate-800/30">
-                        <td colSpan={6} className="px-4 py-3">
+                        <td colSpan={7} className="px-4 py-3">
                           <div className="space-y-2">
                             <div className="flex items-center gap-2 text-sm font-medium text-slate-300">
                               <FileText className="w-4 h-4" />

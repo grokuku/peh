@@ -1003,6 +1003,38 @@ app.get('/api/jobs', async (req, res) => {
     }
 });
 
+// Remove a single encode job (e.g. a failed or completed job) by its BullMQ job ID
+app.delete('/api/jobs/:jobId', async (req, res) => {
+    try {
+        const { jobId } = req.params;
+        await encodeQueue.remove(jobId);
+        res.json({ success: true });
+    } catch (err) {
+        console.error('Error removing job:', err);
+        res.status(500).json({ error: 'Failed to remove job' });
+    }
+});
+
+// Clean up encode jobs by state (default: failed, up to 1000)
+app.delete('/api/jobs', async (req, res) => {
+    try {
+        const rawState = (req.query.state as string) || 'failed';
+        const stateMap: Record<string, 'completed' | 'failed' | 'wait'> = {
+            failed: 'failed',
+            completed: 'completed',
+            waiting: 'wait',
+        };
+        const state = stateMap[rawState] || 'failed';
+        const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 1000, 1), 5000);
+        const removed = await encodeQueue.clean(0, limit, state);
+        console.log(`[Jobs] Cleaned ${removed.length} ${state} jobs`);
+        res.json({ removed: removed.length, state });
+    } catch (err) {
+        console.error('Error cleaning jobs:', err);
+        res.status(500).json({ error: 'Failed to clean jobs' });
+    }
+});
+
 // Explicit 404 for undefined /api routes (must be before the catch-all)
 app.use('/api', (req, res) => {
     res.status(404).json({ error: 'Not found' });
