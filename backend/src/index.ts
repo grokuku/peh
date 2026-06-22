@@ -4,7 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { z } from 'zod';
 import { prisma } from './config/prisma';
-import { setEncodeConcurrency, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue, getQueueStatus } from './queue/engine';
+import { setEncodeConcurrency, setEncodeRateLimit, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue, scanQueue, getQueueStatus } from './queue/engine';
 import { matchLibraryVideos } from './services/matcher';
 import { restoreVideo } from './services/docker';
 
@@ -103,11 +103,13 @@ const settingsUpdateSchema = z.object({
 
 const videoOverrideSchema = z.object({
     status: z.enum(['BYPASSED', 'FORCE_COMPRESS']),
+    reason: z.string().max(500).optional(), // User-provided reason (stored when status is BYPASSED)
 });
 
 const videoOverrideBulkSchema = z.object({
     videoIds: z.array(z.string()).min(1, 'Au moins une vidéo requise'),
     status: z.enum(['BYPASSED', 'FORCE_COMPRESS']),
+    reason: z.string().max(500).optional(), // User-provided reason (applied to all videos)
 });
 
 // Validate that a given path resolves inside the allowed FS_ROOT
@@ -190,6 +192,13 @@ app.put('/api/settings', async (req, res) => {
                 setEncodeConcurrency(data.maxConcurrentJobs);
             } catch (err) {
                 console.error('Error updating encode concurrency:', err);
+            }
+        }
+        if (data.maxJobsPerHour !== undefined) {
+            try {
+                await setEncodeRateLimit(data.maxJobsPerHour);
+            } catch (err) {
+                console.error('Error updating encode rate limit:', err);
             }
         }
 
@@ -676,12 +685,7 @@ app.get('/api/fs/list', async (req, res) => {
 app.post('/api/libraries/:id/scan', async (req, res) => {
     const { id } = req.params;
     try {
-        const scanQueue = (await import('bullmq')).Queue;
-        const q = new scanQueue('library-scan', { 
-            connection: { host: process.env.REDIS_HOST || 'peh-redis', port: 6379 } 
-        });
-        await q.add('scan-library', { libraryId: id });
-        await q.close();
+        await scanQueue.add('scan-library', { libraryId: id });
         res.json({ status: 'queued', message: 'Scan job added to queue' });
     } catch (err) {
         console.error(`Error queuing scan for library ${id}:`, err);
@@ -708,7 +712,7 @@ app.post('/api/videos/override-bulk', async (req, res) => {
         res.status(400).json({ error: 'Validation failed', details: parsed.error.errors });
         return;
     }
-    const { videoIds, status } = parsed.data;
+    const { videoIds, status, reason } = parsed.data;
 
     try {
         const results = { updated: 0, enqueued: 0, errors: 0 };
@@ -722,6 +726,12 @@ app.post('/api/videos/override-bulk', async (req, res) => {
                 }
 
                 const updateData: any = { status };
+                // Store bypass reason when excluding; clear it when re-including/forcing
+                if (status === 'BYPASSED') {
+                    updateData.bypassReason = reason || null;
+                } else {
+                    updateData.bypassReason = null;
+                }
                 if (status === 'FORCE_COMPRESS' && !video.matchedProfileId) {
                     const library = await prisma.library.findUnique({ where: { id: video.libraryId } });
                     if (library) {
@@ -764,7 +774,7 @@ app.post('/api/videos/:id/override', async (req, res) => {
         return;
     }
     const { id } = req.params;
-    const { status } = parsed.data;
+    const { status, reason } = parsed.data;
 
     try {
         const video = await prisma.video.findUnique({ where: { id } });
@@ -774,6 +784,12 @@ app.post('/api/videos/:id/override', async (req, res) => {
         }
 
         const updateData: any = { status };
+        // Store bypass reason when excluding; clear it when re-including/forcing
+        if (status === 'BYPASSED') {
+            updateData.bypassReason = reason || null;
+        } else {
+            updateData.bypassReason = null;
+        }
         if (status === 'FORCE_COMPRESS' && !video.matchedProfileId) {
             const library = await prisma.library.findUnique({ where: { id: video.libraryId } });
             if (library) {

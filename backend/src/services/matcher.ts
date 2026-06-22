@@ -226,23 +226,25 @@ export function matchVideoAgainstProfiles(
     for (const profile of profiles) {
         let matches = true;
 
-        // Duration filter
-        if (profile.minDuration != null && video.duration != null && video.duration < profile.minDuration) {
+        // Duration filter — FAIL-CLOSED: if a duration criterion is set but the video
+        // has no duration metadata, the profile does NOT match (avoids false positives
+        // on UNTESTED videos whose metadata was cleared after a file-size change).
+        if (profile.minDuration != null && (video.duration == null || video.duration < profile.minDuration)) {
             matches = false;
         }
-        if (matches && profile.maxDuration != null && video.duration != null && video.duration >= profile.maxDuration) {
-            matches = false;
-        }
-
-        // Resolution filter
-        if (matches && profile.minResolution != null && videoHeight != null && videoHeight < profile.minResolution) {
-            matches = false;
-        }
-        if (matches && profile.maxResolution != null && videoHeight != null && videoHeight >= profile.maxResolution) {
+        if (matches && profile.maxDuration != null && (video.duration == null || video.duration >= profile.maxDuration)) {
             matches = false;
         }
 
-        // Size filter (MB)
+        // Resolution filter — FAIL-CLOSED (same rationale)
+        if (profile.minResolution != null && (videoHeight == null || videoHeight < profile.minResolution)) {
+            matches = false;
+        }
+        if (matches && profile.maxResolution != null && (videoHeight == null || videoHeight >= profile.maxResolution)) {
+            matches = false;
+        }
+
+        // Size filter (MB) — originalSizeBytes is always present (from fs.stat)
         if (matches && profile.minSize != null && videoSizeMb < profile.minSize) {
             matches = false;
         }
@@ -250,23 +252,24 @@ export function matchVideoAgainstProfiles(
             matches = false;
         }
 
-        // Bitrate bracket filter
+        // Bitrate bracket filter — FAIL-CLOSED
         if (matches && profile.brBracket) {
             const bracket = parseBitrateBracket(profile.brBracket);
-            if (matches && bracket.min != null && (videoBitrateKbps == null || videoBitrateKbps < bracket.min)) {
+            if (bracket.min != null && (videoBitrateKbps == null || videoBitrateKbps < bracket.min)) {
                 matches = false;
             }
-            if (matches && bracket.max != null && (videoBitrateKbps != null && videoBitrateKbps >= bracket.max)) {
+            if (matches && bracket.max != null && (videoBitrateKbps == null || videoBitrateKbps >= bracket.max)) {
                 matches = false;
             }
         }
 
-        // Tag filter
+        // Tag filter — deriveVideoTags returns [] when codec+height are null,
+        // so matchesTagFilter naturally returns false for non-empty filters (fail-closed)
         if (matches && profile.tagFilter) {
             matches = matchesTagFilter(videoTags, profile.tagFilter);
         }
 
-        // Force encode matches everything (no criteria filtering)
+        // Force encode matches everything (overrides all criteria above)
         if (profile.forceEncode) {
             matches = true;
         }

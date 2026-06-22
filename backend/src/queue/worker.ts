@@ -222,13 +222,19 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
         // Phase 4: Enqueue matched videos for encoding
         if (matchResult.matched > 0) {
             try {
-                const { enqueueVideosForEncoding } = require('../queue/engine');
+                const { enqueueVideosForEncoding } = await import('../queue/engine');
                 const enqueued = await enqueueVideosForEncoding();
                 console.log(`[Worker] Enqueued ${enqueued} videos for encoding`);
             } catch (err) {
                 console.error('[Worker] Error enqueueing videos:', err);
             }
         }
+
+        // Record scan completion timestamp for autoScan scheduling
+        await prisma.library.update({
+            where: { id: libraryId },
+            data: { lastScan: new Date() },
+        });
 
         console.log(`[Worker] Scan complete for ${library.name}. Added ${newCount} new, updated ${updatedCount} changed, removed ${missingVideos.length} missing.`);
         return { scannedFiles: videoFiles.length, newlyAdded: newCount, updated: updatedCount, removed: missingVideos.length };

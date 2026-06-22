@@ -94,6 +94,7 @@ export interface Video {
   matchedProfileId: string | null;
   lastEncodeOutput: string | null;
   encodeError: string | null;
+  bypassReason: string | null;
   
   createdAt: string;
   updatedAt: string;

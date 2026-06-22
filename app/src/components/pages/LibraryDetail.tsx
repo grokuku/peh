@@ -22,8 +22,8 @@ interface LibraryDetailProps {
   library: Library;
   profiles: CompressionProfile[];
   onBack: () => void;
-  onSetOverride: (videoId: string, status: 'BYPASSED' | 'FORCE_COMPRESS') => Promise<void>;
-  onSetOverrideBulk: (videoIds: string[], status: 'BYPASSED' | 'FORCE_COMPRESS') => Promise<any>;
+  onSetOverride: (videoId: string, status: 'BYPASSED' | 'FORCE_COMPRESS', reason?: string) => Promise<void>;
+  onSetOverrideBulk: (videoIds: string[], status: 'BYPASSED' | 'FORCE_COMPRESS', reason?: string) => Promise<any>;
   onDeleteVideo: (videoId: string) => Promise<void>;
   onRetryVideo: (videoId: string) => Promise<void>;
   onRestoreVideo: (videoId: string) => Promise<void>;
@@ -467,7 +467,7 @@ export function LibraryDetail({
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setIsBypassDialogOpen(false)}>Annuler</Button>
-            <Button onClick={() => handleActionAndRefresh(async () => { await onSetOverrideBulk([...selectedVideos], 'BYPASSED'); setIsBypassDialogOpen(false); setSelectedVideos(new Set()); setBypassReason(''); })} variant="secondary">
+            <Button onClick={() => handleActionAndRefresh(async () => { await onSetOverrideBulk([...selectedVideos], 'BYPASSED', bypassReason || undefined); setIsBypassDialogOpen(false); setSelectedVideos(new Set()); setBypassReason(''); })} variant="secondary">
               <Ban className="w-4 h-4 mr-2" /> Confirmer
             </Button>
           </DialogFooter>

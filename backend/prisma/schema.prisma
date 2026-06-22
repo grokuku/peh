@@ -21,6 +21,7 @@ model Library {
   autoScan    Boolean  @default(false)
   scanInterval Int    @default(60)
   profileIds  String   @default("[]") // JSON
+  lastScan    DateTime?              // Last successful scan timestamp (for autoScan scheduling)
   
   videos      Video[]
   
@@ -103,6 +104,7 @@ model Video {
   matchedProfileId String?
   lastEncodeOutput String? // Pouille Encoder stdout for diagnostics
   encodeError      String? // Last encode error message
+  bypassReason     String? // User-provided reason when status is BYPASSED
   
   libraryId       String
   library         Library  @relation(fields: [libraryId], references:[id], onDelete: Cascade)

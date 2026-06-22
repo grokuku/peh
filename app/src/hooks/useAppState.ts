@@ -225,12 +225,12 @@ export function useAppState() {
   }, []);
 
   // --- VIDEO ACTIONS ---
-  const setVideoOverride = useCallback(async (videoId: string, status: 'BYPASSED' | 'FORCE_COMPRESS') => {
+  const setVideoOverride = useCallback(async (videoId: string, status: 'BYPASSED' | 'FORCE_COMPRESS', reason?: string) => {
     try {
       const res = await fetch(`/api/videos/${videoId}/override`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({ status, reason }),
       });
       if (!res.ok) throw new Error(`Failed to override video: ${res.status}`);
       toast.success(status === 'BYPASSED' ? 'Vidéo exclue' : 'Vidéo forcée');
@@ -242,12 +242,12 @@ export function useAppState() {
     }
   }, []);
 
-  const setVideoOverrideBulk = useCallback(async (videoIds: string[], status: 'BYPASSED' | 'FORCE_COMPRESS') => {
+  const setVideoOverrideBulk = useCallback(async (videoIds: string[], status: 'BYPASSED' | 'FORCE_COMPRESS', reason?: string) => {
     try {
       const res = await fetch('/api/videos/override-bulk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ videoIds, status }),
+        body: JSON.stringify({ videoIds, status, reason }),
       });
       if (!res.ok) throw new Error(`Failed to bulk override: ${res.status}`);
       const data = await res.json();
