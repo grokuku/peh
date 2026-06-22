@@ -33,8 +33,6 @@ export function Dashboard({ libraries, globalStats, onEnqueue, onPageChange }: D
   const bypassedVideos = globalStats.BYPASSED;
   const compressingVideos = globalStats.COMPRESSING;
   const errorVideos = globalStats.ERROR;
-  
-  // Space saved from compressed videos
   const spaceSaved = globalStats.totalSpaceSaved;
   const spaceSavedPercent = totalOriginalSize > 0 ? (spaceSaved / totalOriginalSize) * 100 : 0;
   const compressedSize = globalStats.totalCompressedSize;
@@ -73,12 +71,12 @@ export function Dashboard({ libraries, globalStats, onEnqueue, onPageChange }: D
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-medium text-slate-400 flex items-center gap-2">
               <CheckCircle className="w-4 h-4" />
-              Compressées
+              Taille OK / Compressées
             </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-3xl font-bold text-green-400">{compressedVideos}</div>
-            <p className="text-xs text-slate-500 mt-1">{formatSize(compressedSize)} après compression</p>
+            <p className="text-xs text-slate-500 mt-1">{formatSize(compressedSize)} compressé au total</p>
           </CardContent>
         </Card>
 
@@ -144,7 +142,7 @@ export function Dashboard({ libraries, globalStats, onEnqueue, onPageChange }: D
                 </div>
                 <div className="bg-slate-800/50 rounded-lg p-3 text-center">
                   <div className="text-2xl font-bold text-green-400">{compressedVideos}</div>
-                  <div className="text-xs text-slate-500">Terminées</div>
+                  <div className="text-xs text-slate-500">Taille OK / Terminées</div>
                 </div>
                 <div className="bg-slate-800/50 rounded-lg p-3 text-center">
                   <div className="text-2xl font-bold text-slate-500">{bypassedVideos}</div>

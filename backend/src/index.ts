@@ -4,7 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { z } from 'zod';
 import { prisma } from './config/prisma';
-import { setEncodeConcurrency, setEncodeRateLimit, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue, scanQueue, getQueueStatus } from './queue/engine';
+import { setEncodeConcurrency, setEncodeRateLimit, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue, scanQueue, getQueueStatus, isEncodeJobActive } from './queue/engine';
 import { matchLibraryVideos } from './services/matcher';
 import { restoreVideo } from './services/docker';
 
@@ -387,7 +387,7 @@ app.get('/api/videos', async (req, res) => {
 });
 
 // Valid sortable fields for paginated endpoint
-const VALID_SORT_FIELDS = ['filename', 'status', 'createdAt', 'originalSizeBytes', 'duration', 'bitrate', 'videoCodec'];
+const VALID_SORT_FIELDS = ['filename', 'status', 'createdAt', 'originalSizeBytes', 'duration', 'bitrate', 'videoCodec', 'matchedProfileId'];
 
 // Server-side paginated endpoint for LibraryDetail
 app.get('/api/libraries/:id/videos', async (req, res) => {
@@ -432,12 +432,50 @@ app.get('/api/libraries/:id/videos', async (req, res) => {
             })
         ]);
 
-        res.json({
-            data: serializeBigInt(videos),
-            total,
-            page,
-            totalPages: Math.ceil(total / rawLimit)
-        });
+        const [videosByProfile, videosCompressed] = await Promise.all([
+    prisma.video.findMany({
+      where: { libraryId: id },
+      select: { matchedProfileId: true },
+    }),
+    prisma.video.findMany({
+      where: { libraryId: id, compressedSizeBytes: { not: null } },
+      select: { originalSizeBytes: true, compressedSizeBytes: true },
+    }),
+  ]);
+
+  const profileCounts: Record<string, number> = {};
+  videosByProfile.forEach((v) => {
+    const pid = v.matchedProfileId || 'none';
+    profileCounts[pid] = (profileCounts[pid] || 0) + 1;
+  });
+
+  const compressedStats = {
+    count: videosCompressed.length,
+    originalSize: 0n,
+    compressedSize: 0n,
+  };
+  videosCompressed.forEach((v) => {
+    compressedStats.originalSize += v.originalSizeBytes || 0n;
+    compressedStats.compressedSize += v.compressedSizeBytes || 0n;
+  });
+
+  res.json({
+    data: serializeBigInt(videos),
+    total,
+    page,
+    totalPages: Math.ceil(total / rawLimit),
+    profileCounts,
+    compressedStats: {
+      count: compressedStats.count,
+      originalSize: serializeBigInt(compressedStats.originalSize),
+      compressedSize: serializeBigInt(compressedStats.compressedSize),
+      spaceSaved: serializeBigInt(
+        compressedStats.originalSize > compressedStats.compressedSize
+          ? compressedStats.originalSize - compressedStats.compressedSize
+          : 0n
+      ),
+    },
+  });
     } catch (err) {
         console.error('Error fetching library videos:', err);
         res.status(500).json({ error: 'Failed to fetch library videos' });
@@ -453,6 +491,11 @@ app.delete('/api/videos/:id', async (req, res) => {
         const video = await prisma.video.findUnique({ where: { id } });
         if (!video) {
             res.status(404).json({ error: 'Video not found' });
+            return;
+        }
+        // Refuse deletion if an encode is currently running for this video
+        if (await isEncodeJobActive(id)) {
+            res.status(409).json({ error: 'Cannot delete video while it is being encoded' });
             return;
         }
         // Also remove any pending encode job
@@ -933,6 +976,11 @@ app.get('/api/jobs', async (req, res) => {
         console.error('Error fetching jobs:', err);
         res.status(500).json({ error: 'Failed to fetch jobs' });
     }
+});
+
+// Explicit 404 for undefined /api routes (must be before the catch-all)
+app.use('/api', (req, res) => {
+    res.status(404).json({ error: 'Not found' });
 });
 
 const publicPath = path.resolve('/app/public');

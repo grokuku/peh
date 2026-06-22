@@ -79,7 +79,7 @@ export function LibraryDetail({
         setStats({
           total: data.total,
           pending: data.SHOULD_COMPRESS + data.UNTESTED + data.FORCE_COMPRESS,
-          compressed: data.SIZE_OK,
+          compressed: data.compressedStats?.count || 0,
           bypassed: data.BYPASSED,
           compressing: data.COMPRESSING,
           totalSize: data.totalSize
@@ -158,7 +158,7 @@ export function LibraryDetail({
     return `${secs}s`;
   };
 
-  const getStatusBadge = (status: string) => {
+  const getStatusBadge = (status: string, bypassReason?: string | null) => {
     switch (status) {
       case 'UNTESTED':
         return <Badge className="bg-slate-500/20 text-slate-400 border-slate-500/30">En attente scan</Badge>;
@@ -169,7 +169,15 @@ export function LibraryDetail({
       case 'COMPRESSING':
         return <Badge className="bg-blue-500/20 text-blue-400 border-blue-500/30"><Loader2 className="w-3 h-3 mr-1 animate-spin" />En cours</Badge>;
       case 'BYPASSED':
-        return <Badge className="bg-slate-500/20 text-slate-400 border-slate-500/30"><Ban className="w-3 h-3 mr-1" />Bypassée</Badge>;
+        return (
+          <Badge className="bg-slate-500/20 text-slate-400 border-slate-500/30">
+            <Ban className="w-3 h-3 mr-1" />
+            Bypassée
+            {bypassReason && (
+              <span className="ml-1 italic" title={bypassReason}>({bypassReason.length > 20 ? `${bypassReason.slice(0, 20)}...` : bypassReason})</span>
+            )}
+          </Badge>
+        );
       case 'FORCE_COMPRESS':
         return <Badge className="bg-purple-500/20 text-purple-400 border-purple-500/30">Forcée</Badge>;
       case 'ERROR':
@@ -360,7 +368,7 @@ export function LibraryDetail({
                           </div>
                         </div>
                       </TableCell>
-                      <TableCell>{getStatusBadge(video.status)}</TableCell>
+                      <TableCell>{getStatusBadge(video.status, video.bypassReason)}</TableCell>
                       <TableCell>
                         <div className="text-sm text-white">{formatSize(video.originalSizeBytes)}</div>
                         {video.compressedSizeBytes && (

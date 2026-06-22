@@ -87,7 +87,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this profile?')) return;
+    if (!confirm('Voulez-vous vraiment supprimer ce profil ?')) return;
     try {
       await onDelete(id);
     } catch (err) {
@@ -102,10 +102,11 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
     return `${hours}h${mins}m`;
   };
 
-  const formatSize = (mb?: number | null) => {
+  // Format MB values for profile criteria display
+  const formatProfileSize = (mb?: number | null) => {
     if (!mb) return '-';
-    if (mb >= 1000) return `${(mb / 1024).toFixed(1)} GB`;
-    return `${mb} MB`;
+    if (mb >= 1000) return `${(mb / 1024).toFixed(1)} Go`;
+    return `${mb} Mo`;
   };
 
   return (
@@ -113,14 +114,14 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-2xl font-bold text-white">Compression Profiles</h2>
+          <h2 className="text-2xl font-bold text-white">Profils de compression</h2>
           <p className="text-slate-400 mt-1">
-            Define compression rules based on video characteristics
+            Définir les règles de compression selon les caractéristiques des vidéos
           </p>
         </div>
         <Button onClick={handleAdd} className="gap-2">
           <Plus className="w-4 h-4" />
-          New Profile
+          Nouveau profil
         </Button>
       </div>
 
@@ -129,8 +130,8 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
         <Card className="bg-slate-900 border-slate-800">
           <CardContent className="py-12 text-center">
             <Minimize2 className="w-12 h-12 text-slate-600 mx-auto mb-4" />
-            <h3 className="text-lg font-medium text-slate-300 mb-2">No profiles yet</h3>
-            <p className="text-sm text-slate-500">Create a compression profile to get started.</p>
+            <h3 className="text-lg font-medium text-slate-300 mb-2">Aucun profil</h3>
+            <p className="text-sm text-slate-500">Créez un profil de compression pour commencer.</p>
           </CardContent>
         </Card>
       ) : (
@@ -148,6 +149,9 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                       {profile.description && (
                         <p className="text-sm text-slate-400">{profile.description}</p>
                       )}
+                      <span className={"mt-1 inline-block text-xs px-2 py-0.5 rounded font-medium " + (profile.type === 'REMUX' ? 'bg-amber-500/20 text-amber-400' : 'bg-blue-500/20 text-blue-400')}>
+                        {profile.type === 'REMUX' ? 'REMUX' : 'ENCODE'}
+                      </span>
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
@@ -156,7 +160,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                       size="icon"
                       onClick={() => handleEdit(profile)}
                       className="text-slate-400 hover:text-white"
-                      title="Edit"
+                      title="Modifier"
                     >
                       <Edit2 className="w-4 h-4" />
                     </Button>
@@ -165,7 +169,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                       size="icon"
                       onClick={() => handleDelete(profile.id)}
                       className="text-slate-400 hover:text-red-400"
-                      title="Delete"
+                      title="Supprimer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </Button>
@@ -176,7 +180,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                 {/* Matching criteria */}
                 <div className="space-y-3">
                   <div className="flex items-center gap-2 text-sm">
-                    <span className="text-slate-500">Matching criteria:</span>
+                    <span className="text-slate-500">Critères de correspondance :</span>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {profile.minDuration && (
@@ -206,17 +210,17 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     {profile.minSize && (
                       <Badge variant="secondary" className="bg-slate-800 text-slate-300">
                         <HardDrive className="w-3 h-3 mr-1" />
-                        Min: {formatSize(profile.minSize)}
+                        Min: {formatProfileSize(profile.minSize)}
                       </Badge>
                     )}
                     {profile.maxSize && (
                       <Badge variant="secondary" className="bg-slate-800 text-slate-300">
                         <HardDrive className="w-3 h-3 mr-1" />
-                        Max: {formatSize(profile.maxSize)}
+                        Max: {formatProfileSize(profile.maxSize)}
                       </Badge>
                     )}
                     {!profile.minDuration && !profile.maxDuration && !profile.minResolution && !profile.maxResolution && !profile.minSize && !profile.maxSize && (
-                      <span className="text-sm text-slate-500 italic">No criteria (matches all videos)</span>
+                      <span className="text-sm text-slate-500 italic">Aucun critère (correspond à toutes les vidéos)</span>
                     )}
                   </div>
 
@@ -227,7 +231,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                       className="flex items-center gap-2 text-sm text-slate-400 hover:text-white transition-colors"
                     >
                       {expandedProfile === profile.id ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                      Encoder settings
+                      Paramètres de l'encodeur
                     </button>
                     
                     {expandedProfile === profile.id && (
@@ -263,12 +267,12 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                           </div>
                         )}
                         <div className="bg-slate-800/50 rounded p-2">
-                          <span className="text-slate-500">No crop:</span>
-                          <span className="text-white ml-2">{profile.noCrop ? 'Yes' : 'No'}</span>
+                          <span className="text-slate-500">No crop :</span>
+                          <span className="text-white ml-2">{profile.noCrop ? 'Oui' : 'Non'}</span>
                         </div>
                         <div className="bg-slate-800/50 rounded p-2">
-                          <span className="text-slate-500">Force encode:</span>
-                          <span className="text-white ml-2">{profile.forceEncode ? 'Yes' : 'No'}</span>
+                          <span className="text-slate-500">Force encode :</span>
+                          <span className="text-white ml-2">{profile.forceEncode ? 'Oui' : 'Non'}</span>
                         </div>
                       </div>
                     )}
@@ -285,7 +289,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto bg-slate-900 border-slate-800">
           <DialogHeader>
             <DialogTitle className="text-white">
-              {editingProfile ? 'Edit Profile' : 'New Profile'}
+              {editingProfile ? 'Modifier le profil' : 'Nouveau profil'}
             </DialogTitle>
           </DialogHeader>
           
@@ -293,16 +297,16 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
             {/* General info */}
             <div className="space-y-4">
               <h3 className="text-sm font-medium text-slate-400 uppercase tracking-wide">
-                General
+                Général
               </h3>
               <div className="grid grid-cols-1 gap-4">
                 <div>
-                  <Label htmlFor="profile-name">Name</Label>
+                  <Label htmlFor="profile-name">Nom</Label>
                   <Input
                     id="profile-name"
                     value={formData.name}
                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                    placeholder="e.g. HD Movies"
+                    placeholder="ex : Films HD"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
@@ -312,7 +316,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     id="profile-desc"
                     value={formData.description || ''}
                     onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                    placeholder="Optional description..."
+                    placeholder="Description optionnelle..."
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
@@ -322,70 +326,70 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
             {/* Matching criteria */}
             <div className="space-y-4">
               <h3 className="text-sm font-medium text-slate-400 uppercase tracking-wide">
-                Matching criteria (optional)
+                Critères de correspondance (optionnels)
               </h3>
               <p className="text-xs text-slate-500">
-                Videos matching these criteria will be automatically assigned to this profile
+                Les vidéos correspondant à ces critères seront automatiquement assignées à ce profil
               </p>
               
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <Label>Min duration (seconds)</Label>
+                  <Label>Durée min (secondes)</Label>
                   <Input
                     type="number"
                     value={formData.minDuration ?? ''}
                     onChange={(e) => setFormData({ ...formData, minDuration: e.target.value ? parseInt(e.target.value) : undefined })}
-                    placeholder="e.g. 300"
+                    placeholder="ex : 300"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
                 <div>
-                  <Label>Max duration (seconds)</Label>
+                  <Label>Durée max (secondes)</Label>
                   <Input
                     type="number"
                     value={formData.maxDuration ?? ''}
                     onChange={(e) => setFormData({ ...formData, maxDuration: e.target.value ? parseInt(e.target.value) : undefined })}
-                    placeholder="e.g. 7200"
+                    placeholder="ex : 7200"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
                 <div>
-                  <Label>Min resolution (px height)</Label>
+                  <Label>Résolution min (hauteur en px)</Label>
                   <Input
                     type="number"
                     value={formData.minResolution ?? ''}
                     onChange={(e) => setFormData({ ...formData, minResolution: e.target.value ? parseInt(e.target.value) : undefined })}
-                    placeholder="e.g. 720"
+                    placeholder="ex : 720"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
                 <div>
-                  <Label>Max resolution (px height)</Label>
+                  <Label>Résolution max (hauteur en px)</Label>
                   <Input
                     type="number"
                     value={formData.maxResolution ?? ''}
                     onChange={(e) => setFormData({ ...formData, maxResolution: e.target.value ? parseInt(e.target.value) : undefined })}
-                    placeholder="e.g. 1080"
+                    placeholder="ex : 1080"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
                 <div>
-                  <Label>Min size (MB)</Label>
+                  <Label>Taille min (Mo)</Label>
                   <Input
                     type="number"
                     value={formData.minSize ?? ''}
                     onChange={(e) => setFormData({ ...formData, minSize: e.target.value ? parseInt(e.target.value) : undefined })}
-                    placeholder="e.g. 1000"
+                    placeholder="ex : 1000"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
                 <div>
-                  <Label>Max size (MB)</Label>
+                  <Label>Taille max (Mo)</Label>
                   <Input
                     type="number"
                     value={formData.maxSize ?? ''}
                     onChange={(e) => setFormData({ ...formData, maxSize: e.target.value ? parseInt(e.target.value) : undefined })}
-                    placeholder="e.g. 10000"
+                    placeholder="ex : 10000"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
@@ -394,22 +398,45 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
               {/* Bitrate bracket & tag filter */}
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <Label>Bitrate bracket (min:max kbps)</Label>
+                  <Label>Plage de bitrate (min:max kbps)</Label>
                   <Input
                     value={formData.brBracket ?? ''}
                     onChange={(e) => setFormData({ ...formData, brBracket: e.target.value || undefined })}
-                    placeholder="e.g. :16000"
+                    placeholder="ex : :16000"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
                 <div>
-                  <Label>Tag filter</Label>
+                  <Label>Filtre de tags</Label>
                   <Input
                     value={formData.tagFilter ?? ''}
                     onChange={(e) => setFormData({ ...formData, tagFilter: e.target.value || undefined })}
-                    placeholder="e.g. +sdr-10,-hdr"
+                    placeholder="ex : +sdr-10,-hdr"
                     className="bg-slate-800 border-slate-700"
                   />
+                </div>
+              </div>
+            </div>
+
+            {/* Mode d'exécution */}
+            <div className="space-y-4">
+              <h3 className="text-sm font-medium text-slate-400 uppercase tracking-wide">
+                Mode d'exécution
+              </h3>
+              <p className="text-xs text-slate-500">
+                ENCODE = ré-encodage vidéo (utilise l'encodeur). REMUX = copie des streams sans ré-encodage (conserve la qualité d'origine).
+              </p>
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <Label>Type</Label>
+                  <select
+                    className="w-full bg-slate-800 border border-slate-700 rounded-md px-3 py-2 text-white"
+                    value={formData.type}
+                    onChange={(e) => setFormData({ ...formData, type: e.target.value })}
+                  >
+                    <option value="ENCODE">ENCODE — Ré-encodage vidéo</option>
+                    <option value="REMUX">REMUX — Copie des streams</option>
+                  </select>
                 </div>
               </div>
             </div>
@@ -417,58 +444,62 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
             {/* Encoder settings */}
             <div className="space-y-4">
               <h3 className="text-sm font-medium text-slate-400 uppercase tracking-wide">
-                Encoder settings
+                Paramètres de l'encodeur
               </h3>
               
               <div className="grid grid-cols-2 gap-4">
+                {formData.type === 'ENCODE' && (
+                  <>
                 <div>
-                  <Label>Encoder</Label>
+                  <Label>Encodeur</Label>
                   <select
                     className="w-full bg-slate-800 border border-slate-700 rounded-md px-3 py-2 text-white"
                     value={formData.encoder ?? ''}
                     onChange={(e) => setFormData({ ...formData, encoder: e.target.value || undefined })}
                   >
-                    <option value="">Auto (same as source)</option>
+                    <option value="">Auto (identique à la source)</option>
                     {encoderOptions.map(opt => (
                       <option key={opt.value} value={opt.value}>{opt.label}</option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <Label>Container</Label>
+                  <Label>Conteneur</Label>
                   <select
                     className="w-full bg-slate-800 border border-slate-700 rounded-md px-3 py-2 text-white"
                     value={formData.container ?? ''}
                     onChange={(e) => setFormData({ ...formData, container: e.target.value || undefined })}
                   >
-                    <option value="">Auto (same as source)</option>
+                    <option value="">Auto (identique à la source)</option>
                     {containerOptions.map(opt => (
                       <option key={opt.value} value={opt.value}>{opt.label}</option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <Label>CQ (quality factor, 10-30)</Label>
+                  <Label>CQ (facteur qualité, 10-30)</Label>
                   <Input
                     type="number"
                     min={10}
                     max={30}
                     value={formData.videoCQ ?? ''}
                     onChange={(e) => setFormData({ ...formData, videoCQ: e.target.value ? parseInt(e.target.value) : undefined })}
-                    placeholder="e.g. 25"
+                    placeholder="ex : 25"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
                 <div>
-                  <Label>Max bitrate (bps)</Label>
+                  <Label>Débit max (bps)</Label>
                   <Input
                     type="number"
                     value={formData.videoMaxRate ?? ''}
                     onChange={(e) => setFormData({ ...formData, videoMaxRate: e.target.value ? parseInt(e.target.value) : undefined })}
-                    placeholder="e.g. 40000000"
+                    placeholder="ex : 40000000"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
+                  </>
+                )}
                 <div>
                   <Label>Threads</Label>
                   <Input
@@ -477,17 +508,17 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     max={32}
                     value={formData.threads ?? ''}
                     onChange={(e) => setFormData({ ...formData, threads: e.target.value ? parseInt(e.target.value) : undefined })}
-                    placeholder="e.g. 8"
+                    placeholder="ex : 8"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
                 <div>
-                  <Label>Max growth ratio (%)</Label>
+                  <Label>Ratio de croissance max (%)</Label>
                   <Input
                     type="number"
                     value={formData.maxGrowthRatio ?? ''}
                     onChange={(e) => setFormData({ ...formData, maxGrowthRatio: e.target.value ? parseInt(e.target.value) : undefined })}
-                    placeholder="e.g. 100"
+                    placeholder="ex : 100"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
@@ -496,29 +527,29 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
               {/* Language settings */}
               <div className="grid grid-cols-3 gap-4">
                 <div>
-                  <Label>Default language</Label>
+                  <Label>Langue par défaut</Label>
                   <Input
                     value={formData.defaultLanguage ?? ''}
                     onChange={(e) => setFormData({ ...formData, defaultLanguage: e.target.value || undefined })}
-                    placeholder="e.g. fre"
+                    placeholder="ex : fre"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
                 <div>
-                  <Label>Unknown language</Label>
+                  <Label>Langue inconnue</Label>
                   <Input
                     value={formData.unknownLanguage ?? ''}
                     onChange={(e) => setFormData({ ...formData, unknownLanguage: e.target.value || undefined })}
-                    placeholder="e.g. und"
+                    placeholder="ex : und"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
                 <div>
-                  <Label>Original language</Label>
+                  <Label>Langue originale</Label>
                   <Input
                     value={formData.originalLanguage ?? ''}
                     onChange={(e) => setFormData({ ...formData, originalLanguage: e.target.value || undefined })}
-                    placeholder="e.g. eng"
+                    placeholder="ex : eng"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
@@ -526,20 +557,20 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <Label>Audio language filter</Label>
+                  <Label>Filtre audio (langues)</Label>
                   <Input
                     value={formData.audioFilter ?? ''}
                     onChange={(e) => setFormData({ ...formData, audioFilter: e.target.value || undefined })}
-                    placeholder="e.g. fre,eng"
+                    placeholder="ex : fre,eng"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
                 <div>
-                  <Label>Text language filter</Label>
+                  <Label>Filtre textes (langues)</Label>
                   <Input
                     value={formData.textFilter ?? ''}
                     onChange={(e) => setFormData({ ...formData, textFilter: e.target.value || undefined })}
-                    placeholder="e.g. fre,eng,jpn"
+                    placeholder="ex : fre,eng,jpn"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
@@ -547,6 +578,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
 
               {/* Toggles */}
               <div className="grid grid-cols-2 gap-x-6 gap-y-3 pt-2">
+                {formData.type === 'ENCODE' && (
                 <div className="flex items-center gap-2">
                   <Switch
                     id="profile-noCrop"
@@ -555,13 +587,14 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                   />
                   <Label htmlFor="profile-noCrop" className="cursor-pointer">No crop</Label>
                 </div>
+                )}
                 <div className="flex items-center gap-2">
                   <Switch
                     id="profile-forceEncode"
                     checked={formData.forceEncode}
                     onCheckedChange={(checked) => setFormData({ ...formData, forceEncode: checked })}
                   />
-                  <Label htmlFor="profile-forceEncode" className="cursor-pointer">Force encode</Label>
+                  <Label htmlFor="profile-forceEncode" className="cursor-pointer">Forcer l'encodage</Label>
                 </div>
                 <div className="flex items-center gap-2">
                   <Switch
@@ -569,7 +602,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     checked={formData.noStreamsRename}
                     onCheckedChange={(checked) => setFormData({ ...formData, noStreamsRename: checked })}
                   />
-                  <Label htmlFor="profile-noStreamsRename" className="cursor-pointer">No streams rename</Label>
+                  <Label htmlFor="profile-noStreamsRename" className="cursor-pointer">Ne pas renommer les streams</Label>
                 </div>
                 <div className="flex items-center gap-2">
                   <Switch
@@ -577,7 +610,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     checked={formData.cleanForceFlag}
                     onCheckedChange={(checked) => setFormData({ ...formData, cleanForceFlag: checked })}
                   />
-                  <Label htmlFor="profile-cleanForceFlag" className="cursor-pointer">Clean force flag</Label>
+                  <Label htmlFor="profile-cleanForceFlag" className="cursor-pointer">Effacer le flag force</Label>
                 </div>
                 <div className="flex items-center gap-2">
                   <Switch
@@ -585,7 +618,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     checked={formData.noFilterRemux}
                     onCheckedChange={(checked) => setFormData({ ...formData, noFilterRemux: checked })}
                   />
-                  <Label htmlFor="profile-noFilterRemux" className="cursor-pointer">No filter remux</Label>
+                  <Label htmlFor="profile-noFilterRemux" className="cursor-pointer">Pas de filtre remux</Label>
                 </div>
                 <div className="flex items-center gap-2">
                   <Switch
@@ -593,7 +626,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     checked={formData.noGrowthRemux}
                     onCheckedChange={(checked) => setFormData({ ...formData, noGrowthRemux: checked })}
                   />
-                  <Label htmlFor="profile-noGrowthRemux" className="cursor-pointer">No growth remux</Label>
+                  <Label htmlFor="profile-noGrowthRemux" className="cursor-pointer">Pas de remux si croissance</Label>
                 </div>
                 <div className="flex items-center gap-2">
                   <Switch
@@ -601,23 +634,23 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     checked={formData.noBackup}
                     onCheckedChange={(checked) => setFormData({ ...formData, noBackup: checked })}
                   />
-                  <Label htmlFor="profile-noBackup" className="cursor-pointer">No backup</Label>
+                  <Label htmlFor="profile-noBackup" className="cursor-pointer">Pas de sauvegarde</Label>
                 </div>
               </div>
 
               {/* Paths */}
               <div className="grid grid-cols-2 gap-4 pt-2">
                 <div>
-                  <Label>Backup directory</Label>
+                  <Label>Répertoire de sauvegarde</Label>
                   <Input
                     value={formData.backupDir ?? ''}
                     onChange={(e) => setFormData({ ...formData, backupDir: e.target.value || undefined })}
-                    placeholder="/mnt/backup"
+                    placeholder="/mnt/sauvegarde"
                     className="bg-slate-800 border-slate-700"
                   />
                 </div>
                 <div>
-                  <Label>Temp directory</Label>
+                  <Label>Répertoire temporaire</Label>
                   <Input
                     value={formData.tmpDir ?? ''}
                     onChange={(e) => setFormData({ ...formData, tmpDir: e.target.value || undefined })}
@@ -635,11 +668,11 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
             )}
             <Button variant="outline" onClick={() => setIsDialogOpen(false)} className="border-slate-700 hover:bg-slate-800">
               <X className="w-4 h-4 mr-2" />
-              Cancel
+              Annuler
             </Button>
             <Button onClick={handleSave} disabled={saving || !formData.name.trim()} className="bg-blue-600 hover:bg-blue-700 text-white">
               <Save className="w-4 h-4 mr-2" />
-              {editingProfile ? 'Update' : 'Create'}
+              {editingProfile ? 'Mettre à jour' : 'Créer'}
             </Button>
           </DialogFooter>
         </DialogContent>

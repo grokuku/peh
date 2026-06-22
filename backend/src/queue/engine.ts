@@ -71,15 +71,18 @@ function createEncodeWorker(concurrency: number, maxJobsPerHour: number): Worker
 
     worker.on('completed', (job) => {
         console.log(`[EncodeWorker] Job ${job.id} completed successfully`);
+        applyPendingWorkerRecreation().catch(() => {});
     });
     worker.on('failed', (job, err) => {
         console.error(`[EncodeWorker] Job ${job?.id} failed:`, err.message);
+        applyPendingWorkerRecreation().catch(() => {});
     });
 
     return worker;
 }
 
 let encodeWorker = createEncodeWorker(currentConcurrency, currentMaxJobsPerHour);
+let pendingWorkerRecreation = false;
 
 // Initialize concurrency + rate limit from persisted GlobalSettings at startup
 (async () => {
@@ -89,15 +92,42 @@ let encodeWorker = createEncodeWorker(currentConcurrency, currentMaxJobsPerHour)
             currentConcurrency = settings.maxConcurrentJobs || 1;
             currentMaxJobsPerHour = settings.maxJobsPerHour || 0;
             // Recreate the worker with persisted settings (limiter must be set at creation)
-            const oldWorker = encodeWorker;
-            encodeWorker = createEncodeWorker(currentConcurrency, currentMaxJobsPerHour);
-            await oldWorker.close();
+            await recreateEncodeWorker();
             console.log(`[Engine] Initialized from settings: concurrency=${currentConcurrency}, maxJobsPerHour=${currentMaxJobsPerHour}`);
         }
     } catch (err) {
         console.error('[Engine] Could not load settings, using defaults:', err);
     }
 })();
+
+/**
+ * Recreate the encode worker with the current concurrency and rate limit.
+ * Used at startup and when the rate limit changes.
+ */
+async function recreateEncodeWorker() {
+    const oldWorker = encodeWorker;
+    encodeWorker = createEncodeWorker(currentConcurrency, currentMaxJobsPerHour);
+    await oldWorker.close();
+}
+
+/**
+ * Check if a pending worker recreation (due to a rate-limit change) can now be applied.
+ * Called after jobs complete/fail and by setEncodeRateLimit.
+ */
+async function applyPendingWorkerRecreation() {
+    if (!pendingWorkerRecreation) return;
+    const activeCount = await encodeQueue.getActiveCount();
+    if (activeCount === 0) {
+        try {
+            await recreateEncodeWorker();
+            console.log(`[Engine] Worker recreated with rate limit ${currentMaxJobsPerHour}/hour`);
+        } catch (err) {
+            console.error('[Engine] Failed to recreate worker for new rate limit:', err);
+        } finally {
+            pendingWorkerRecreation = false;
+        }
+    }
+}
 
 /**
  * Dynamically update the encode worker concurrency.
@@ -111,16 +141,21 @@ export function setEncodeConcurrency(n: number) {
 }
 
 /**
- * Update the rate limit (max jobs per hour). Requires recreating the worker
- * because BullMQ's limiter is set at construction time.
- * The old worker is closed gracefully; active jobs finish before the new one takes over.
+ * Update the rate limit (max jobs per hour).
+ * BullMQ's limiter is set at worker construction time, so the worker must be recreated.
+ * To avoid blocking the API request while an encode is running, recreation is performed
+ * immediately if no jobs are active; otherwise it is deferred until active jobs finish.
  */
 export async function setEncodeRateLimit(maxJobsPerHour: number) {
     currentMaxJobsPerHour = Math.max(0, Math.floor(maxJobsPerHour));
-    const oldWorker = encodeWorker;
-    encodeWorker = createEncodeWorker(currentConcurrency, currentMaxJobsPerHour);
-    await oldWorker.close();
-    console.log(`[Engine] Encode rate limit set to ${currentMaxJobsPerHour}/hour (worker recreated)`);
+    const activeCount = await encodeQueue.getActiveCount();
+    if (activeCount === 0) {
+        await recreateEncodeWorker();
+        console.log(`[Engine] Encode rate limit set to ${currentMaxJobsPerHour}/hour (worker recreated)`);
+    } else {
+        pendingWorkerRecreation = true;
+        console.log(`[Engine] Rate limit change queued (${currentMaxJobsPerHour}/hour); will apply once active jobs finish`);
+    }
 }
 
 // ==================== SCHEDULE WINDOW ENFORCEMENT (A2) ====================
@@ -206,9 +241,21 @@ setTimeout(checkAutoScanLibraries, 10_000);
 // ==================== ENCODE QUEUE OPERATIONS ====================
 
 /**
+ * Check whether a video currently has an active encode job in BullMQ.
+ * Used to avoid duplicate encodes or deleting a video mid-encode.
+ */
+export async function isEncodeJobActive(videoId: string): Promise<boolean> {
+    const job = await Job.fromId(encodeQueue, `encode-${videoId}`);
+    if (!job) return false;
+    const state = await job.getState();
+    return state === 'active';
+}
+
+/**
  * Enqueue all SHOULD_COMPRESS and FORCE_COMPRESS videos for encoding.
  * Uses jobId based on videoId for O(1) BullMQ deduplication.
  * Existing jobs (including failed) are removed before re-enqueue so they can be retried.
+ * Jobs that are currently active are skipped to avoid duplicate encodes.
  * Returns the number of jobs enqueued.
  */
 export async function enqueueVideosForEncoding(): Promise<number> {
@@ -224,7 +271,11 @@ export async function enqueueVideosForEncoding(): Promise<number> {
     for (const video of videos) {
         const jobId = `encode-${video.id}`;
         try {
-            // Remove any existing job (completed, failed, etc.) to allow re-enqueue
+            if (await isEncodeJobActive(video.id)) {
+                console.log(`[Engine] Video ${video.id} is already being encoded, skipping re-enqueue`);
+                continue;
+            }
+            // Remove any existing non-active job (completed, failed, waiting, delayed) to allow re-enqueue
             await encodeQueue.remove(jobId);
             await encodeQueue.add('encode-video', { videoId: video.id }, { jobId });
             enqueued++;
@@ -239,10 +290,13 @@ export async function enqueueVideosForEncoding(): Promise<number> {
 
 /**
  * Enqueue a single video for encoding (used for FORCE_COMPRESS action).
- * Removes any existing job first to allow retry.
+ * If the video is already being encoded, throws an error to avoid duplicate jobs.
  */
 export async function enqueueSingleVideo(videoId: string): Promise<void> {
     const jobId = `encode-${videoId}`;
+    if (await isEncodeJobActive(videoId)) {
+        throw new Error('Video is currently being encoded');
+    }
     await encodeQueue.remove(jobId);
     await encodeQueue.add('encode-video', { videoId }, { jobId });
 }

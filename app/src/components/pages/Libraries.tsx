@@ -125,14 +125,14 @@ export function Libraries({
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-2xl font-bold text-white">Libraries</h2>
+          <h2 className="text-2xl font-bold text-white">Bibliothèques</h2>
           <p className="text-slate-400 mt-1">
-            Manage source folders and assign compression profiles
+            Gérer les dossiers sources et assigner les profils de compression
           </p>
         </div>
         <Button onClick={handleAdd} className="gap-2">
           <Plus className="w-4 h-4" />
-          New Library
+          Nouvelle bibliothèque
         </Button>
       </div>
 
@@ -163,7 +163,7 @@ export function Libraries({
                       size="icon"
                       onClick={(e) => handleScan(library.id, e)}
                       className="text-slate-400 hover:text-blue-400"
-                      title="Scan"
+                      title="Scanner"
                     >
                       <RefreshCw className="w-4 h-4" />
                     </Button>
@@ -172,7 +172,7 @@ export function Libraries({
                       size="icon"
                       onClick={(e) => handleEdit(library, e)}
                       className="text-slate-400 hover:text-white"
-                      title="Edit"
+                      title="Modifier"
                     >
                       <Edit2 className="w-4 h-4" />
                     </Button>
@@ -181,7 +181,7 @@ export function Libraries({
                       size="icon"
                       onClick={(e) => handleDelete(library.id, e)}
                       className="text-slate-400 hover:text-red-400"
-                      title="Delete"
+                      title="Supprimer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </Button>
@@ -202,24 +202,24 @@ export function Libraries({
                   </div>
                   <div className="bg-slate-800/50 rounded-lg p-2 text-center">
                     <div className="text-lg font-bold text-amber-400">{stats.UNTESTED + stats.SHOULD_COMPRESS + stats.FORCE_COMPRESS}</div>
-                    <div className="text-xs text-slate-500">Pending</div>
+                    <div className="text-xs text-slate-500">En attente</div>
                   </div>
                   <div className="bg-slate-800/50 rounded-lg p-2 text-center">
                     <div className="text-lg font-bold text-green-400">{stats.SIZE_OK}</div>
-                    <div className="text-xs text-slate-500">Compressed</div>
+                    <div className="text-xs text-slate-500">Taille OK</div>
                   </div>
                   <div className="bg-slate-800/50 rounded-lg p-2 text-center">
                     <div className="text-lg font-bold text-slate-400">{stats.BYPASSED}</div>
-                    <div className="text-xs text-slate-500">Bypassed</div>
+                    <div className="text-xs text-slate-500">Exclues</div>
                   </div>
                 </div>
 
                 {/* Assigned profiles */}
                 <div>
-                  <div className="text-xs text-slate-500 mb-2">Assigned profiles:</div>
+                  <div className="text-xs text-slate-500 mb-2">Profils assignés :</div>
                   <div className="flex flex-wrap gap-1">
                     {library.profileIds.length === 0 ? (
-                      <span className="text-sm text-slate-500 italic">No profile</span>
+                      <span className="text-sm text-slate-500 italic">Aucun profil</span>
                     ) : (
                       library.profileIds.map(pid => {
                         const profile = profiles.find(p => p.id === pid);
@@ -260,30 +260,30 @@ export function Libraries({
         <DialogContent className="max-w-lg bg-slate-900 border-slate-800">
           <DialogHeader>
             <DialogTitle className="text-white">
-              {editingLibrary ? 'Edit Library' : 'New Library'}
+              {editingLibrary ? 'Modifier la bibliothèque' : 'Nouvelle bibliothèque'}
             </DialogTitle>
           </DialogHeader>
           
           <div className="space-y-4 py-4">
             <div>
-              <Label htmlFor="lib-name">Name</Label>
+              <Label htmlFor="lib-name">Nom</Label>
               <Input
                 id="lib-name"
                 value={formData.name}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                placeholder="e.g. Movies"
+                placeholder="ex: Films"
                 className="bg-slate-800 border-slate-700 mt-1"
               />
             </div>
             
             <div>
-              <Label htmlFor="lib-path">Server Path</Label>
+              <Label htmlFor="lib-path">Chemin serveur</Label>
               <div className="flex gap-2 mt-1">
                 <Input
                   id="lib-path"
                   value={formData.path}
                   onChange={(e) => setFormData({ ...formData, path: e.target.value })}
-                  placeholder="/media/movies"
+                  placeholder="/media/films"
                   className="bg-slate-800 border-slate-700 flex-1"
                 />
                 <Button 
@@ -293,7 +293,7 @@ export function Libraries({
                   className="bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
                 >
                   <FolderOpen className="w-4 h-4 mr-2" />
-                  Browse
+                  Parcourir
                 </Button>
               </div>
             </div>
@@ -304,13 +304,13 @@ export function Libraries({
                 id="lib-desc"
                 value={formData.description}
                 onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                placeholder="Optional description..."
+                placeholder="Description optionnelle..."
                 className="bg-slate-800 border-slate-700 mt-1"
               />
             </div>
 
             <div>
-              <Label>Compression Profiles</Label>
+              <Label>Profils de compression</Label>
               <div className="mt-2 space-y-2 max-h-40 overflow-y-auto p-2 bg-slate-950 rounded-md border border-slate-800">
                 {profiles.map(profile => (
                   <div key={profile.id} className="flex items-center gap-2">
@@ -334,7 +334,7 @@ export function Libraries({
                   </div>
                 ))}
                 {profiles.length === 0 && (
-                  <p className="text-sm text-slate-500 italic">No profiles available</p>
+                  <p className="text-sm text-slate-500 italic">Aucun profil disponible</p>
                 )}
               </div>
             </div>
@@ -347,12 +347,12 @@ export function Libraries({
                   onCheckedChange={(checked) => setFormData({ ...formData, autoScan: checked })}
                 />
                 <Label htmlFor="auto-scan" className="cursor-pointer">
-                  Auto Scan
+                  Scan automatique
                 </Label>
               </div>
               {formData.autoScan && (
                 <div className="flex items-center gap-2">
-                  <Label className="text-sm text-slate-400">Every</Label>
+                  <Label className="text-sm text-slate-400">Toutes les</Label>
                   <Input
                     type="number"
                     min="1"
@@ -372,11 +372,11 @@ export function Libraries({
             )}
             <Button variant="outline" onClick={() => setIsDialogOpen(false)} className="border-slate-700 hover:bg-slate-800">
               <X className="w-4 h-4 mr-2" />
-              Cancel
+              Annuler
             </Button>
             <Button onClick={handleSave} disabled={saving} className="bg-blue-600 hover:bg-blue-700 text-white">
               <Save className="w-4 h-4 mr-2" />
-              {editingLibrary ? 'Update' : 'Create'}
+              {editingLibrary ? 'Mettre à jour' : 'Créer'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -386,7 +386,7 @@ export function Libraries({
       <Dialog open={isFileBrowserOpen} onOpenChange={setIsFileBrowserOpen}>
         <DialogContent className="max-w-2xl bg-slate-900 border-slate-800">
           <DialogHeader>
-            <DialogTitle className="text-white">Select Source Folder</DialogTitle>
+            <DialogTitle className="text-white">Sélectionner le dossier source</DialogTitle>
           </DialogHeader>
           <div className="py-4">
             <FileBrowser 
