@@ -1,9 +1,9 @@
 import { useState, useEffect, useCallback } from 'react';
 import { 
   ArrowLeft, Film, Clock, Monitor, CheckCircle, XCircle, AlertCircle,
-  Loader2, Ban, Play, Search, Filter, MoreHorizontal, Settings,
+  Loader2, Ban, Play, Search, Filter, MoreHorizontal,
   ArrowUpDown, ArrowUp, ArrowDown, ChevronLeft, ChevronRight,
-  RotateCcw, Undo2, Trash2
+  RotateCcw, Undo2, Trash2, RefreshCw, Edit2
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
@@ -22,6 +22,8 @@ interface LibraryDetailProps {
   library: Library;
   profiles: CompressionProfile[];
   onBack: () => void;
+  onScanLibrary: (id: string) => void;
+  onDeleteLibrary: (id: string) => void;
   onSetOverride: (videoId: string, status: 'BYPASSED' | 'FORCE_COMPRESS', reason?: string) => Promise<void>;
   onSetOverrideBulk: (videoIds: string[], status: 'BYPASSED' | 'FORCE_COMPRESS', reason?: string) => Promise<any>;
   onDeleteVideo: (videoId: string) => Promise<void>;
@@ -33,6 +35,8 @@ export function LibraryDetail({
   library, 
   profiles, 
   onBack, 
+  onScanLibrary,
+  onDeleteLibrary,
   onSetOverride,
   onSetOverrideBulk,
   onDeleteVideo,
@@ -232,9 +236,20 @@ export function LibraryDetail({
           <h2 className="text-2xl font-bold text-white">{library.name}</h2>
           <p className="text-slate-400 text-sm">{library.path} • {formatSize(stats.totalSize)}</p>
         </div>
-        <Button variant="outline" className="gap-2">
-          <Settings className="w-4 h-4" />
-          Configurer
+        <Button variant="outline" size="icon" onClick={() => onScanLibrary(library.id)} title="Scanner">
+          <RefreshCw className="w-4 h-4" />
+        </Button>
+        <Button variant="outline" size="icon" onClick={onBack} title="Modifier">
+          <Edit2 className="w-4 h-4" />
+        </Button>
+        <Button 
+          variant="outline" 
+          size="icon" 
+          onClick={() => { if (confirm('Supprimer cette bibliothèque ?')) { onDeleteLibrary(library.id); onBack(); } }}
+          className="text-red-400 hover:text-red-300"
+          title="Supprimer"
+        >
+          <Trash2 className="w-4 h-4" />
         </Button>
       </div>
 

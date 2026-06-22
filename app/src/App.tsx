@@ -116,6 +116,8 @@ function App() {
             library={library}
             profiles={profiles}
             onBack={handleBackFromLibrary}
+            onScanLibrary={scanLibrary}
+            onDeleteLibrary={deleteLibrary}
             onSetOverride={setVideoOverride}
             onSetOverrideBulk={setVideoOverrideBulk}
             onDeleteVideo={deleteVideo}

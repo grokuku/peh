@@ -163,7 +163,7 @@ export function Libraries({
           return (
             <Card 
               key={library.id} 
-              className="bg-slate-900 border-slate-800 cursor-pointer hover:border-slate-700 transition-colors group"
+              className="bg-slate-900 border-slate-800 cursor-pointer hover:border-slate-700 transition-colors group overflow-hidden"
               onClick={() => onSelectLibrary(library.id)}
             >
               <CardHeader className="pb-3">
