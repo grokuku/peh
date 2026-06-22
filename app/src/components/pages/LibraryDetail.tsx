@@ -78,6 +78,9 @@ export function LibraryDetail({
   const [bypassReason, setBypassReason] = useState('');
   const [deleteLibraryTarget, setDeleteLibraryTarget] = useState(false);
   const [deleteVideoTarget, setDeleteVideoTarget] = useState<string | null>(null);
+  // Scan progress tracking
+  const [scanRequested, setScanRequested] = useState(false);
+  const [scanProgress, setScanProgress] = useState<{ state: string; progress: number } | null>(null);
 
   const fetchStats = useCallback(async () => {
     try {
@@ -139,6 +142,33 @@ export function LibraryDetail({
     const interval = setInterval(fetchStats, 10000);
     return () => clearInterval(interval);
   }, [fetchStats]);
+
+  // Poll scan progress for this library
+  useEffect(() => {
+    if (!scanRequested && !scanProgress) return;
+    const checkScan = async () => {
+      try {
+        const res = await fetch('/api/scans/active');
+        if (res.ok) {
+          const data: { libraryId: string; state: string; progress: number }[] = await res.json();
+          const found = data.find(s => s.libraryId === library.id);
+          if (found) {
+            setScanProgress(found);
+          } else if (scanRequested) {
+            // Scan was requested but no longer active = completed
+            setScanRequested(false);
+            setScanProgress(null);
+            // Refresh data after scan completes
+            fetchStats();
+            fetchVideos();
+          }
+        }
+      } catch {}
+    };
+    checkScan();
+    const interval = setInterval(checkScan, 3000);
+    return () => clearInterval(interval);
+  }, [scanRequested, scanProgress, library.id]);
 
   // Handlers
   const handleSort = (field: string) => {
@@ -251,8 +281,8 @@ export function LibraryDetail({
           <h2 className="text-2xl font-bold text-app-text">{library.name}</h2>
           <p className="text-app-text-muted text-sm">{library.path} • {formatSize(stats.totalSize)}</p>
         </div>
-        <Button variant="outline" size="icon" onClick={() => onScanLibrary(library.id)} title="Scanner" aria-label="Scanner la bibliothèque">
-          <RefreshCw className="w-4 h-4" />
+        <Button variant="outline" size="icon" onClick={() => { setScanRequested(true); onScanLibrary(library.id); }} title="Scanner" aria-label="Scanner la bibliothèque">
+          <RefreshCw className={`w-4 h-4 ${scanRequested || scanProgress ? 'animate-spin' : ''}`} />
         </Button>
         <Button 
           variant="outline" 
@@ -265,6 +295,29 @@ export function LibraryDetail({
           <Trash2 className="w-4 h-4" />
         </Button>
       </div>
+
+      {/* Scan progress banner */}
+      {(scanRequested || scanProgress) && (
+        <div className="bg-primary/10 border border-primary/20 rounded-lg p-4">
+          <div className="flex items-center gap-2 mb-2">
+            <RefreshCw className="w-4 h-4 text-primary animate-spin" />
+            <span className="text-sm text-primary font-medium">
+              {scanProgress
+                ? (scanProgress.state === 'scanning' ? 'Scan en cours...' : 'Scan en attente...')
+                : 'Scan demandé...'}
+            </span>
+            {scanProgress && scanProgress.progress > 0 && (
+              <span className="text-xs text-primary/80 ml-auto">{scanProgress.progress}%</span>
+            )}
+          </div>
+          <div className="w-full h-2 bg-muted rounded-full overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-primary to-primary/70 rounded-full transition-all duration-500"
+              style={{ width: `${Math.max(scanProgress?.progress || 0, 5)}%` }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Stats Cards */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4">

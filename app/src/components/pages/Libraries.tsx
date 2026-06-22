@@ -59,8 +59,10 @@ export function Libraries({
     scanInterval: 60,
   });
 
-  // Track active library scans for progress indicators
+  // Track active library scans from backend polling
   const [activeScans, setActiveScans] = useState<Record<string, { state: string; progress: number }>>({});
+  // Track locally-requested scans for immediate feedback
+  const [requestedScans, setRequestedScans] = useState<Set<string>>(new Set());
   const [deleteTarget, setDeleteTarget] = useState<Library | null>(null);
 
   useEffect(() => {
@@ -72,11 +74,21 @@ export function Libraries({
           const map: Record<string, { state: string; progress: number }> = {};
           for (const s of data) map[s.libraryId] = { state: s.state, progress: s.progress };
           setActiveScans(map);
+
+          // If a locally-requested scan is no longer in active/waiting,
+          // the scan has completed — remove from requestedScans
+          setRequestedScans(prev => {
+            const stillRunning = new Set<string>();
+            for (const id of prev) {
+              if (map[id]) stillRunning.add(id); // still active
+            }
+            return stillRunning;
+          });
         }
       } catch {}
     };
     fetchScans();
-    const interval = setInterval(fetchScans, 5000);
+    const interval = setInterval(fetchScans, 3000);
     return () => clearInterval(interval);
   }, []);
 
@@ -132,6 +144,8 @@ export function Libraries({
 
   const handleScan = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    // Immediate local feedback
+    setRequestedScans(prev => new Set(prev).add(id));
     onScan(id);
   };
 
@@ -217,22 +231,24 @@ export function Libraries({
                 )}
 
                 {/* Scanning indicator */}
-                {activeScans[library.id] && (
+                {(activeScans[library.id] || requestedScans.has(library.id)) && (
                   <div className="bg-primary/10 border border-primary/20 rounded-lg p-3">
                     <div className="flex items-center gap-2 mb-2">
-                      <RefreshCw className="w-4 h-4 text-primary animate-spin" />
+                      <RefreshCw className={`w-4 h-4 text-primary ${activeScans[library.id] ? 'animate-spin' : ''}`} />
                       <span className="text-sm text-primary font-medium">
-                        {activeScans[library.id].state === 'scanning' ? 'Scan en cours...' : 'Scan en attente...'}
+                        {activeScans[library.id]
+                          ? (activeScans[library.id].state === 'scanning' ? 'Scan en cours...' : 'Scan en attente...')
+                          : 'Scan demandé...'}
                       </span>
-                      {activeScans[library.id].progress > 0 && (
+                      {activeScans[library.id]?.progress && activeScans[library.id].progress > 0 ? (
                         <span className="text-xs text-primary/80 ml-auto">{activeScans[library.id].progress}%</span>
-                      )}
+                      ) : null}
                     </div>
                     {/* Progress bar */}
                     <div className="w-full h-2 bg-muted rounded-full overflow-hidden">
                       <div
                         className="h-full bg-gradient-to-r from-primary to-primary/70 rounded-full transition-all duration-500"
-                        style={{ width: `${Math.max(activeScans[library.id].progress, 5)}%` }}
+                        style={{ width: `${Math.max(activeScans[library.id]?.progress || 0, 5)}%` }}
                       />
                     </div>
                   </div>
@@ -299,148 +315,154 @@ export function Libraries({
         })}
       </div>
 
-      {/* Add/Edit Library Dialog */}
-      <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-        <DialogContent className="max-w-lg bg-app-surface border-app-border">
-          <DialogHeader>
-            <DialogTitle className="text-app-text">
-              {editingLibrary ? 'Modifier la bibliothèque' : 'Nouvelle bibliothèque'}
-            </DialogTitle>
-          </DialogHeader>
-          
-          <div className="space-y-4 py-4">
-            <div>
-              <Label htmlFor="lib-name">Nom</Label>
-              <Input
-                id="lib-name"
-                value={formData.name}
-                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                placeholder="ex: Films"
-                className="bg-muted border-app-border-light mt-1"
-              />
-            </div>
-            
-            <div>
-              <Label htmlFor="lib-path">Chemin serveur</Label>
-              <div className="flex gap-2 mt-1">
-                <Input
-                  id="lib-path"
-                  value={formData.path}
-                  onChange={(e) => setFormData({ ...formData, path: e.target.value })}
-                  placeholder="/media/films"
-                  className="bg-muted border-app-border-light flex-1"
+      {/* Add/Edit Library Dialog (with integrated FileBrowser) */}
+      <Dialog open={isDialogOpen} onOpenChange={(open) => { setIsDialogOpen(open); if (!open) setIsFileBrowserOpen(false); }}>
+        <DialogContent className={`${isFileBrowserOpen ? 'max-w-2xl' : 'max-w-lg'} bg-app-surface border-app-border`}>
+          {isFileBrowserOpen ? (
+            <>
+              <DialogHeader>
+                <DialogTitle className="text-app-text">Sélectionner le dossier source</DialogTitle>
+              </DialogHeader>
+              <div className="py-4">
+                <FileBrowser 
+                  initialPath={formData.path || '/'}
+                  onSelect={(selectedPath) => {
+                    setFormData({ ...formData, path: selectedPath });
+                    setIsFileBrowserOpen(false);
+                  }} 
                 />
-                <Button 
-                  type="button" 
-                  variant="secondary"
-                  onClick={() => setIsFileBrowserOpen(true)}
-                  className="bg-muted hover:bg-app-border-light text-app-text-secondary border border-app-border-light"
-                >
-                  <FolderOpen className="w-4 h-4 mr-2" />
-                  Parcourir
-                </Button>
               </div>
-            </div>
-            
-            <div>
-              <Label htmlFor="lib-desc">Description</Label>
-              <Input
-                id="lib-desc"
-                value={formData.description}
-                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                placeholder="Description optionnelle..."
-                className="bg-muted border-app-border-light mt-1"
-              />
-            </div>
-
-            <div>
-              <Label>Profils de compression</Label>
-              <div className="mt-2 space-y-2 max-h-40 overflow-y-auto p-2 bg-app-base rounded-md border border-app-border">
-                {profiles.map(profile => (
-                  <div key={profile.id} className="flex items-center gap-2">
-                    <Checkbox
-                      id={`profile-${profile.id}`}
-                      checked={formData.profileIds.includes(profile.id)}
-                      onCheckedChange={(checked) => {
-                        if (checked) {
-                          setFormData({ ...formData, profileIds: [...formData.profileIds, profile.id] });
-                        } else {
-                          setFormData({ 
-                            ...formData, 
-                            profileIds: formData.profileIds.filter(id => id !== profile.id) 
-                          });
-                        }
-                      }}
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setIsFileBrowserOpen(false)} className="border-app-border-light hover:bg-muted">
+                  Retour au formulaire
+                </Button>
+              </DialogFooter>
+            </>
+          ) : (
+            <>
+              <DialogHeader>
+                <DialogTitle className="text-app-text">
+                  {editingLibrary ? 'Modifier la bibliothèque' : 'Nouvelle bibliothèque'}
+                </DialogTitle>
+              </DialogHeader>
+              
+              <div className="space-y-4 py-4">
+                <div>
+                  <Label htmlFor="lib-name">Nom</Label>
+                  <Input
+                    id="lib-name"
+                    value={formData.name}
+                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                    placeholder="ex: Films"
+                    className="bg-muted border-app-border-light mt-1"
+                  />
+                </div>
+                
+                <div>
+                  <Label htmlFor="lib-path">Chemin serveur</Label>
+                  <div className="flex gap-2 mt-1">
+                    <Input
+                      id="lib-path"
+                      value={formData.path}
+                      onChange={(e) => setFormData({ ...formData, path: e.target.value })}
+                      placeholder="/media/films"
+                      className="bg-muted border-app-border-light flex-1"
                     />
-                    <Label htmlFor={`profile-${profile.id}`} className="text-sm cursor-pointer text-app-text-secondary hover:text-app-text">
-                      {profile.name}
+                    <Button 
+                      type="button" 
+                      variant="secondary"
+                      onClick={() => setIsFileBrowserOpen(true)}
+                      className="bg-muted hover:bg-app-border-light text-app-text-secondary border border-app-border-light"
+                    >
+                      <FolderOpen className="w-4 h-4 mr-2" />
+                      Parcourir
+                    </Button>
+                  </div>
+                </div>
+                
+                <div>
+                  <Label htmlFor="lib-desc">Description</Label>
+                  <Input
+                    id="lib-desc"
+                    value={formData.description}
+                    onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                    placeholder="Description optionnelle..."
+                    className="bg-muted border-app-border-light mt-1"
+                  />
+                </div>
+
+                <div>
+                  <Label>Profils de compression</Label>
+                  <div className="mt-2 space-y-2 max-h-40 overflow-y-auto p-2 bg-app-base rounded-md border border-app-border">
+                    {profiles.map(profile => (
+                      <div key={profile.id} className="flex items-center gap-2">
+                        <Checkbox
+                          id={`profile-${profile.id}`}
+                          checked={formData.profileIds.includes(profile.id)}
+                          onCheckedChange={(checked) => {
+                            if (checked) {
+                              setFormData({ ...formData, profileIds: [...formData.profileIds, profile.id] });
+                            } else {
+                              setFormData({ 
+                                ...formData, 
+                                profileIds: formData.profileIds.filter(id => id !== profile.id) 
+                              });
+                            }
+                          }}
+                        />
+                        <Label htmlFor={`profile-${profile.id}`} className="text-sm cursor-pointer text-app-text-secondary hover:text-app-text">
+                          {profile.name}
+                        </Label>
+                      </div>
+                    ))}
+                    {profiles.length === 0 && (
+                      <p className="text-sm text-app-text-muted/80 italic">Aucun profil disponible</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-4 border-t border-app-border">
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      id="auto-scan"
+                      checked={formData.autoScan}
+                      onCheckedChange={(checked) => setFormData({ ...formData, autoScan: checked })}
+                    />
+                    <Label htmlFor="auto-scan" className="cursor-pointer">
+                      Scan automatique
                     </Label>
                   </div>
-                ))}
-                {profiles.length === 0 && (
-                  <p className="text-sm text-app-text-muted/80 italic">Aucun profil disponible</p>
-                )}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between pt-4 border-t border-app-border">
-              <div className="flex items-center gap-2">
-                <Switch
-                  id="auto-scan"
-                  checked={formData.autoScan}
-                  onCheckedChange={(checked) => setFormData({ ...formData, autoScan: checked })}
-                />
-                <Label htmlFor="auto-scan" className="cursor-pointer">
-                  Scan automatique
-                </Label>
-              </div>
-              {formData.autoScan && (
-                <div className="flex items-center gap-2">
-                  <Label className="text-sm text-app-text-muted">Toutes les</Label>
-                  <Input
-                    type="number"
-                    min="1"
-                    value={formData.scanInterval}
-                    onChange={(e) => setFormData({ ...formData, scanInterval: parseInt(e.target.value) || 60 })}
-                    className="w-20 bg-muted border-app-border-light text-center"
-                  />
-                  <Label className="text-sm text-app-text-muted">min</Label>
+                  {formData.autoScan && (
+                    <div className="flex items-center gap-2">
+                      <Label className="text-sm text-app-text-muted">Toutes les</Label>
+                      <Input
+                        type="number"
+                        min="1"
+                        value={formData.scanInterval}
+                        onChange={(e) => setFormData({ ...formData, scanInterval: parseInt(e.target.value) || 60 })}
+                        className="w-20 bg-muted border-app-border-light text-center"
+                      />
+                      <Label className="text-sm text-app-text-muted">min</Label>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          </div>
+              </div>
 
-          <DialogFooter>
-            {saveError && (
-              <p className="text-sm text-app-error mr-auto">{saveError}</p>
-            )}
-            <Button variant="outline" onClick={() => setIsDialogOpen(false)} className="border-app-border-light hover:bg-muted">
-              <X className="w-4 h-4 mr-2" />
-              Annuler
-            </Button>
-            <Button onClick={handleSave} disabled={saving} className="bg-primary hover:bg-primary text-app-text">
-              <Save className="w-4 h-4 mr-2" />
-              {editingLibrary ? 'Mettre à jour' : 'Créer'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* File Browser Dialog (separated to avoid Radix z-index conflicts) */}
-      <Dialog open={isFileBrowserOpen} onOpenChange={setIsFileBrowserOpen}>
-        <DialogContent className="max-w-2xl bg-app-surface border-app-border">
-          <DialogHeader>
-            <DialogTitle className="text-app-text">Sélectionner le dossier source</DialogTitle>
-          </DialogHeader>
-          <div className="py-4">
-            <FileBrowser 
-              initialPath={formData.path || '/'}
-              onSelect={(selectedPath) => {
-                setFormData({ ...formData, path: selectedPath });
-                setIsFileBrowserOpen(false);
-              }} 
-            />
-          </div>
+              <DialogFooter>
+                {saveError && (
+                  <p className="text-sm text-app-error mr-auto">{saveError}</p>
+                )}
+                <Button variant="outline" onClick={() => setIsDialogOpen(false)} className="border-app-border-light hover:bg-muted">
+                  <X className="w-4 h-4 mr-2" />
+                  Annuler
+                </Button>
+                <Button onClick={handleSave} disabled={saving} className="bg-primary hover:bg-primary text-app-text">
+                  <Save className="w-4 h-4 mr-2" />
+                  {editingLibrary ? 'Mettre à jour' : 'Créer'}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
         </DialogContent>
       </Dialog>
 
