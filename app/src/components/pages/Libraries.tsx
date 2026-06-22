@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { 
   Plus, 
   Edit2, 
@@ -57,6 +57,26 @@ export function Libraries({
     autoScan: false,
     scanInterval: 60,
   });
+
+  // Track active library scans for progress indicators
+  const [activeScans, setActiveScans] = useState<Record<string, { state: string; progress: number }>>({});
+
+  useEffect(() => {
+    const fetchScans = async () => {
+      try {
+        const res = await fetch('/api/scans/active');
+        if (res.ok) {
+          const data: { libraryId: string; state: string; progress: number }[] = await res.json();
+          const map: Record<string, { state: string; progress: number }> = {};
+          for (const s of data) map[s.libraryId] = { state: s.state, progress: s.progress };
+          setActiveScans(map);
+        }
+      } catch {}
+    };
+    fetchScans();
+    const interval = setInterval(fetchScans, 5000);
+    return () => clearInterval(interval);
+  }, []);
 
   const handleAdd = () => {
     setEditingLibrary(null);
@@ -192,6 +212,28 @@ export function Libraries({
                 {/* Description */}
                 {library.description && (
                   <p className="text-sm text-slate-400 line-clamp-2">{library.description}</p>
+                )}
+
+                {/* Scanning indicator */}
+                {activeScans[library.id] && (
+                  <div className="bg-blue-500/10 border border-blue-500/20 rounded-lg p-3">
+                    <div className="flex items-center gap-2 mb-2">
+                      <RefreshCw className="w-4 h-4 text-blue-400 animate-spin" />
+                      <span className="text-sm text-blue-400 font-medium">
+                        {activeScans[library.id].state === 'scanning' ? 'Scan en cours...' : 'Scan en attente...'}
+                      </span>
+                      {activeScans[library.id].progress > 0 && (
+                        <span className="text-xs text-blue-300 ml-auto">{activeScans[library.id].progress}%</span>
+                      )}
+                    </div>
+                    {/* Progress bar */}
+                    <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-blue-500 to-cyan-400 rounded-full transition-all duration-500"
+                        style={{ width: `${Math.max(activeScans[library.id].progress, 5)}%` }}
+                      />
+                    </div>
+                  </div>
                 )}
 
                 {/* Stats */}

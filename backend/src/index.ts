@@ -736,6 +736,31 @@ app.post('/api/libraries/:id/scan', async (req, res) => {
     }
 });
 
+// Get active/pending scan jobs with their progress
+app.get('/api/scans/active', async (req, res) => {
+    try {
+        const [active, waiting] = await Promise.all([
+            scanQueue.getActive(),
+            scanQueue.getWaiting(),
+        ]);
+        const scans: { libraryId: string; state: string; progress: number }[] = [];
+        for (const job of [...active, ...waiting]) {
+            const libId = job.data.libraryId;
+            if (libId) {
+                scans.push({
+                    libraryId: libId,
+                    state: active.includes(job) ? 'scanning' : 'waiting',
+                    progress: typeof job.progress === 'number' ? job.progress : 0,
+                });
+            }
+        }
+        res.json(scans);
+    } catch (err) {
+        console.error('Error fetching active scans:', err);
+        res.status(500).json({ error: 'Failed to fetch active scans' });
+    }
+});
+
 // Re-run matcher for all UNTESTED/SHOULD_COMPRESS videos in a library
 app.post('/api/libraries/:id/match', async (req, res) => {
     const { id } = req.params;

@@ -56,12 +56,26 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
         const existingMap = new Map(existingVideos.map(v => [v.absolutePath, v]));
 
         const videoFiles = await walkDir(library.path);
-        console.log(`[Worker] Found ${videoFiles.length} video files (${existingMap.size} already known).`);
+        const totalFiles = videoFiles.length;
+        console.log(`[Worker] Found ${totalFiles} video files (${existingMap.size} already known).`);
+        await job.updateProgress(5); // 5% = directory walk complete
 
         let newCount = 0;
         let updatedCount = 0;
+        let lastProgressReport = 5;
 
-        for (const filePath of videoFiles) {
+        for (let i = 0; i < totalFiles; i++) {
+            const filePath = videoFiles[i];
+
+            // Report progress periodically (every 5% or every 100 files, whichever is less frequent)
+            const progressPct = 5 + Math.round(((i + 1) / totalFiles) * 90); // 5% → 95%
+            if (progressPct >= lastProgressReport + 5 || (i + 1) % 100 === 0) {
+                if (progressPct !== lastProgressReport) {
+                    await job.updateProgress(progressPct);
+                    lastProgressReport = progressPct;
+                }
+            }
+
             const existing = existingMap.get(filePath);
 
             // Get current file stats
@@ -182,6 +196,8 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
             }
 
             // 4. Pouille Encoder Stats (Compression status)
+            // The `stats` command reports whether a file was previously compressed
+            // by Pouille Encoder, along with original and compressed sizes.
             const pouilleContainer = process.env.POUILLE_CONTAINER_NAME || 'Pouille-encoder';
             try {
                 const { stdout: rawStdout } = await execFileAsync('docker', [
@@ -192,7 +208,40 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
                 const stdout = rawStdout.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\r/g, '');
                 
                 if (stdout.includes('Nb. Encode:   1')) {
-                    videoData.compressedSizeBytes = BigInt(stats.size);
+                    // Parse original and compressed sizes from stats output.
+                    // Expected format example:
+                    //   Original Size:                1234567890 bytes
+                    //   Encoded Size:                 987654321 bytes
+                    const origMatch = stdout.match(/Original Size:\s+([\d.,]+)\s*(bytes|([KMGTP])B)?/i);
+                    const encMatch  = stdout.match(/Encoded Size:\s+([\d.,]+)\s*(bytes|([KMGTP])B)?/i);
+
+                    const parsePouilleSize = (match: RegExpMatchArray | null): bigint | null => {
+                        if (!match) return null;
+                        const numStr = match[1].replace(/,/g, '');
+                        const unit = (match[3] || '').toUpperCase();
+                        const value = parseFloat(numStr);
+                        if (isNaN(value)) return null;
+                        const multipliers: Record<string, bigint> = {
+                            'K': 1024n, 'M': 1048576n, 'G': 1073741824n, 'T': 1099511627776n, 'P': 1125899906842624n,
+                        };
+                        const multiplier = unit ? Number(multipliers[unit] || 1n) : 1;
+                        return BigInt(Math.round(value * multiplier));
+                    };
+
+                    const originalSize = parsePouilleSize(origMatch);
+                    const encodedSize  = parsePouilleSize(encMatch);
+
+                    if (originalSize != null && originalSize > 0n) {
+                        // True original size before compression — more accurate than fs.stat
+                        // (which gives the current, already-compressed, file size)
+                        videoData.originalSizeBytes = originalSize;
+                    }
+                    if (encodedSize != null && encodedSize > 0n) {
+                        videoData.compressedSizeBytes = encodedSize;
+                    } else {
+                        // Fallback: stats confirmed compression but didn't give a size
+                        videoData.compressedSizeBytes = BigInt(stats.size);
+                    }
                 }
             } catch (err) {
                 // Normal behavior if file not processed
@@ -202,6 +251,9 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
             await prisma.video.create({ data: videoData });
             newCount++;
         }
+
+        // Progress: file processing done (95%), moving to removal + matching
+        await job.updateProgress(95);
 
         // Remove videos whose files no longer exist
         const videoPathsSet = new Set(videoFiles);
@@ -241,6 +293,16 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
 
     } catch (error) {
         console.error(`[Worker] Error scanning library ${libraryId}:`, error);
+        // Update lastScan even on failure so the auto-scan scheduler doesn't
+        // retry immediately every 60s (infinite loop on persistent errors like ENOENT).
+        try {
+            await prisma.library.update({
+                where: { id: libraryId },
+                data: { lastScan: new Date() },
+            });
+        } catch (updateErr) {
+            console.error('[Worker] Failed to update lastScan after error:', updateErr);
+        }
         throw error;
     }
 }, {
