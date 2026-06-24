@@ -138,11 +138,11 @@ export async function matchLibraryVideos(libraryId: string): Promise<{
     // Sort profiles by their position in the library's profileIds array
     profiles.sort((a, b) => (profileOrder.get(a.id) ?? Infinity) - (profileOrder.get(b.id) ?? Infinity));
 
-    // Find videos that need matching: UNTESTED + SHOULD_COMPRESS (re-evaluate)
+    // Find videos that need matching: UNTESTED + SHOULD_COMPRESS (re-evaluate) + SIZE_OK (re-evaluate after profile changes)
     const videos = await prisma.video.findMany({
         where: {
             libraryId,
-            status: { in: ['UNTESTED', 'SHOULD_COMPRESS'] },
+            status: { in: ['UNTESTED', 'SHOULD_COMPRESS', 'SIZE_OK'] },
         },
     });
 

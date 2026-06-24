@@ -400,6 +400,7 @@ app.get('/api/libraries/:id/videos', async (req, res) => {
         
         const search = req.query.search as string;
         const status = req.query.status as string;
+        const excludeStatus = req.query.excludeStatus as string;
         const codec = req.query.codec as string;
         const isCompressedStr = req.query.isCompressed as string;
 
@@ -410,6 +411,8 @@ app.get('/api/libraries/:id/videos', async (req, res) => {
         }
         if (status && status !== 'all') {
             where.status = status;
+        } else if (excludeStatus && excludeStatus !== 'all') {
+            where.status = { not: excludeStatus };
         }
         if (codec && codec !== 'all') {
             where.videoCodec = codec;

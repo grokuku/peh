@@ -12,6 +12,51 @@ const execFileAsync = promisify(execFile);
 const xmlParser = new XMLParser();
 
 const SUPPORTED_EXTENSIONS = ['.mkv', '.mp4', '.mov', '.avi', '.m2ts'];
+const TRAILER_MAX_DURATION = 480; // 8 minutes (seconds)
+
+/**
+ * Extract video stream metadata via ffprobe.
+ * Returns { width, height, videoCodec, duration, bitrate } or partial data on failure.
+ */
+async function probeFile(filePath: string): Promise<{
+    width?: number;
+    height?: number;
+    videoCodec?: string;
+    duration?: number | null;
+    bitrate?: bigint;
+}> {
+    try {
+        const { stdout } = await execFileAsync('ffprobe', [
+            '-v', 'error', '-select_streams', 'v:0',
+            '-show_entries', 'stream=width,height,codec_name',
+            '-show_entries', 'format=duration,bit_rate',
+            '-of', 'json', filePath
+        ]);
+        const probeData = JSON.parse(stdout);
+        const result: any = {};
+        
+        if (probeData.streams && probeData.streams.length > 0) {
+            const stream = probeData.streams[0];
+            result.width = stream.width;
+            result.height = stream.height;
+            result.videoCodec = stream.codec_name;
+        }
+        if (probeData.format) {
+            result.duration = probeData.format.duration ? parseFloat(probeData.format.duration) : null;
+            
+            if (probeData.format.bit_rate && probeData.format.bit_rate !== 'N/A') {
+                const cleanBitrate = String(probeData.format.bit_rate).split('.')[0];
+                if (!isNaN(Number(cleanBitrate))) {
+                    result.bitrate = BigInt(cleanBitrate);
+                }
+            }
+        }
+        return result;
+    } catch (err) {
+        console.warn(`[Worker] Failed to run ffprobe for ${filePath}`);
+        return {};
+    }
+}
 
 async function fileExists(filePath: string): Promise<boolean> {
     try {
@@ -90,26 +135,49 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
             if (existing) {
                 // Check if file size has changed (indicates modification)
                 if (BigInt(stats.size) !== existing.originalSizeBytes) {
-                    await prisma.video.update({
-                        where: { id: existing.id },
-                        data: {
-                            originalSizeBytes: BigInt(stats.size),
-                            status: 'UNTESTED',
-                            // Clear previous deep metadata since file changed
-                            duration: null,
-                            width: null,
-                            height: null,
-                            bitrate: null,
-                            videoCodec: null,
-                            audioCodecs: null,
-                            compressedSizeBytes: null,
-                            matchedProfileId: null,
-                            encodeError: null,
-                            lastEncodeOutput: null,
-                        },
-                    });
+                    // Re-probe the changed file to get fresh metadata
+                    const probe = await probeFile(filePath);
+                    
+                    // If it's a trailer, mark as BYPASSED
+                    if (probe.duration != null && probe.duration < TRAILER_MAX_DURATION) {
+                        await prisma.video.update({
+                            where: { id: existing.id },
+                            data: {
+                                originalSizeBytes: BigInt(stats.size),
+                                status: 'BYPASSED',
+                                bypassReason: 'Bande-annonce (durée < 8 min)',
+                                duration: probe.duration,
+                                width: probe.width ?? null,
+                                height: probe.height ?? null,
+                                bitrate: probe.bitrate ?? null,
+                                videoCodec: probe.videoCodec ?? null,
+                                compressedSizeBytes: null,
+                                matchedProfileId: null,
+                                encodeError: null,
+                                lastEncodeOutput: null,
+                            },
+                        });
+                    } else {
+                        // Reset to UNTESTED with fresh metadata so the matcher can work
+                        await prisma.video.update({
+                            where: { id: existing.id },
+                            data: {
+                                originalSizeBytes: BigInt(stats.size),
+                                status: 'UNTESTED',
+                                duration: probe.duration ?? null,
+                                width: probe.width ?? null,
+                                height: probe.height ?? null,
+                                bitrate: probe.bitrate ?? null,
+                                videoCodec: probe.videoCodec ?? null,
+                                compressedSizeBytes: null,
+                                matchedProfileId: null,
+                                encodeError: null,
+                                lastEncodeOutput: null,
+                            },
+                        });
+                    }
                     updatedCount++;
-                    console.log(`[Worker] File changed, resetting: ${filePath}`);
+                    console.log(`[Worker] File changed, re-probed: ${filePath} (duration=${probe.duration ?? 'unknown'}s)`);
                 }
                 // Skip files that are unchanged
                 continue;
@@ -164,87 +232,67 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
                 console.warn(`[Worker] Failed to parse NFO for ${filePath}`);
             }
 
-            // 3. FFprobe (Technical details)
+            // 3. FFprobe (Technical details) — reuse the helper
             try {
-                const { stdout } = await execFileAsync('ffprobe', [
-                    '-v', 'error', '-select_streams', 'v:0',
-                    '-show_entries', 'stream=width,height,codec_name',
-                    '-show_entries', 'format=duration,bit_rate',
-                    '-of', 'json', filePath
-                ]);
-                const probeData = JSON.parse(stdout);
-                
-                if (probeData.streams && probeData.streams.length > 0) {
-                    const stream = probeData.streams[0];
-                    videoData.width = stream.width;
-                    videoData.height = stream.height;
-                    videoData.videoCodec = stream.codec_name;
-                }
-                if (probeData.format) {
-                    videoData.duration = probeData.format.duration ? parseFloat(probeData.format.duration) : null;
-                    
-                    // SAFE BITRATE EXTRACTION
-                    if (probeData.format.bit_rate && probeData.format.bit_rate !== 'N/A') {
-                        const cleanBitrate = String(probeData.format.bit_rate).split('.')[0];
-                        if (!isNaN(Number(cleanBitrate))) {
-                            videoData.bitrate = BigInt(cleanBitrate);
-                        }
-                    }
+                const probe = await probeFile(filePath);
+                if (probe.width != null) videoData.width = probe.width;
+                if (probe.height != null) videoData.height = probe.height;
+                if (probe.videoCodec != null) videoData.videoCodec = probe.videoCodec;
+                if (probe.duration != null) videoData.duration = probe.duration;
+                if (probe.bitrate != null) videoData.bitrate = probe.bitrate;
+
+                // Trailer detection: skip NFO and stats for short videos
+                if (probe.duration != null && probe.duration < TRAILER_MAX_DURATION) {
+                    videoData.status = 'BYPASSED';
+                    videoData.bypassReason = 'Bande-annonce (durée < 8 min)';
+                    console.log(`[Worker] Trailer detected, bypassing: ${filePath} (${probe.duration}s)`);
                 }
             } catch (err) {
                 console.warn(`[Worker] Failed to run ffprobe for ${filePath}`);
             }
 
-            // 4. Pouille Encoder Stats (Compression status)
-            // The `stats` command reports whether a file was previously compressed
-            // by Pouille Encoder, along with original and compressed sizes.
-            const pouilleContainer = process.env.POUILLE_CONTAINER_NAME || 'Pouille-encoder';
-            try {
-                const { stdout: rawStdout } = await execFileAsync('docker', [
-                    'exec', '-t', '-e', 'TERM=xterm', pouilleContainer,
-                    'stats', filePath
-                ], { timeout: 30 * 1000 });
-                // Strip ANSI codes and carriage returns from TTY output
-                const stdout = rawStdout.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\r/g, '');
-                
-                if (stdout.includes('Nb. Encode:   1')) {
-                    // Parse original and compressed sizes from stats output.
-                    // Expected format example:
-                    //   Original Size:                1234567890 bytes
-                    //   Encoded Size:                 987654321 bytes
-                    const origMatch = stdout.match(/Original Size:\s+([\d.,]+)\s*(bytes|([KMGTP])B)?/i);
-                    const encMatch  = stdout.match(/Encoded Size:\s+([\d.,]+)\s*(bytes|([KMGTP])B)?/i);
+            // 4. Pouille Encoder Stats — skip if already bypassed (trailer)
+            if (videoData.status !== 'BYPASSED') {
+                const pouilleContainer = process.env.POUILLE_CONTAINER_NAME || 'Pouille-encoder';
+                try {
+                    const { stdout: rawStdout } = await execFileAsync('docker', [
+                        'exec', '-t', '-e', 'TERM=xterm', pouilleContainer,
+                        'stats', filePath
+                    ], { timeout: 30 * 1000 });
+                    const stdout = rawStdout.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\r/g, '');
 
-                    const parsePouilleSize = (match: RegExpMatchArray | null): bigint | null => {
-                        if (!match) return null;
-                        const numStr = match[1].replace(/,/g, '');
-                        const unit = (match[3] || '').toUpperCase();
-                        const value = parseFloat(numStr);
-                        if (isNaN(value)) return null;
-                        const multipliers: Record<string, bigint> = {
-                            'K': 1024n, 'M': 1048576n, 'G': 1073741824n, 'T': 1099511627776n, 'P': 1125899906842624n,
+                    if (stdout.includes('Nb. Encode:   1')) {
+                        const origMatch = stdout.match(/Original Size:\s+([\d.,]+)\s*(bytes|([KMGTP])B)?/i);
+                        const encMatch  = stdout.match(/Encoded Size:\s+([\d.,]+)\s*(bytes|([KMGTP])B)?/i);
+
+                        const parsePouilleSize = (match: RegExpMatchArray | null): bigint | null => {
+                            if (!match) return null;
+                            const numStr = match[1].replace(/,/g, '');
+                            const unit = (match[3] || '').toUpperCase();
+                            const value = parseFloat(numStr);
+                            if (isNaN(value)) return null;
+                            const multipliers: Record<string, bigint> = {
+                                'K': 1024n, 'M': 1048576n, 'G': 1073741824n, 'T': 1099511627776n, 'P': 1125899906842624n,
+                            };
+                            const multiplier = unit ? Number(multipliers[unit] || 1n) : 1;
+                            return BigInt(Math.round(value * multiplier));
                         };
-                        const multiplier = unit ? Number(multipliers[unit] || 1n) : 1;
-                        return BigInt(Math.round(value * multiplier));
-                    };
 
-                    const originalSize = parsePouilleSize(origMatch);
-                    const encodedSize  = parsePouilleSize(encMatch);
+                        const originalSize = parsePouilleSize(origMatch);
+                        const encodedSize  = parsePouilleSize(encMatch);
 
-                    if (originalSize != null && originalSize > 0n) {
-                        // True original size before compression — more accurate than fs.stat
-                        // (which gives the current, already-compressed, file size)
-                        videoData.originalSizeBytes = originalSize;
+                        if (originalSize != null && originalSize > 0n) {
+                            videoData.originalSizeBytes = originalSize;
+                        }
+                        if (encodedSize != null && encodedSize > 0n) {
+                            videoData.compressedSizeBytes = encodedSize;
+                        } else {
+                            videoData.compressedSizeBytes = BigInt(stats.size);
+                        }
                     }
-                    if (encodedSize != null && encodedSize > 0n) {
-                        videoData.compressedSizeBytes = encodedSize;
-                    } else {
-                        // Fallback: stats confirmed compression but didn't give a size
-                        videoData.compressedSizeBytes = BigInt(stats.size);
-                    }
+                } catch (err) {
+                    // Normal if file not compressed yet
                 }
-            } catch (err) {
-                // Normal behavior if file not processed
             }
 
             // Save to Database
@@ -264,6 +312,26 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
                 where: { id: { in: missingIds } },
             });
             console.log(`[Worker] Removed ${missingIds.length} videos that no longer exist on disk.`);
+        }
+
+        // Phase 2.5: Mark existing trailers as BYPASSED
+        // After processing all files and removing missing ones,
+        // also mark any videos with known short duration as bypassed.
+        const trailersUpdated = await prisma.video.updateMany({
+            where: {
+                libraryId: library.id,
+                duration: { not: null, lt: TRAILER_MAX_DURATION },
+                status: { notIn: ['BYPASSED', 'COMPRESSING'] },
+            },
+            data: {
+                status: 'BYPASSED',
+                bypassReason: 'Bande-annonce (durée < 8 min)',
+                matchedProfileId: null,
+                compressedSizeBytes: null,
+            },
+        });
+        if (trailersUpdated.count > 0) {
+            console.log(`[Worker] Bypassed ${trailersUpdated.count} existing trailers (duration < ${TRAILER_MAX_DURATION}s)`);
         }
 
         // Phase 3: Run waterfall matching on all UNTESTED videos

@@ -18,6 +18,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Link } from 'react-router-dom';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { toast } from 'sonner';
 import type { Library, CompressionProfile } from '@/types';
 
 interface LibraryDetailProps {
@@ -111,6 +112,7 @@ export function LibraryDetail({
         sortOrder,
         ...(debouncedSearch && { search: debouncedSearch }),
         ...(statusFilter !== 'all' && { status: statusFilter }),
+        ...(statusFilter === 'all' && { excludeStatus: 'BYPASSED' }),
         ...(codecFilter !== 'all' && { codec: codecFilter }),
         ...(compressedFilter !== 'all' && { isCompressed: compressedFilter })
       });
@@ -259,6 +261,20 @@ export function LibraryDetail({
     await Promise.all([fetchVideos(), fetchStats()]);
   };
 
+  const matchLibrary = async () => {
+    try {
+      const res = await fetch(`/api/libraries/${library.id}/match`, { method: 'POST' });
+      if (res.ok) {
+        toast.success('Re-calcul des profils terminé');
+        await Promise.all([fetchVideos(), fetchStats()]);
+      } else {
+        toast.error('Erreur lors du re-calcul des profils');
+      }
+    } catch {
+      toast.error('Erreur réseau');
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Breadcrumb + Header */}
@@ -283,6 +299,17 @@ export function LibraryDetail({
         </div>
         <Button variant="outline" size="icon" onClick={() => { setScanRequested(true); onScanLibrary(library.id); }} title="Scanner" aria-label="Scanner la bibliothèque">
           <RefreshCw className={`w-4 h-4 ${scanRequested || scanProgress ? 'animate-spin' : ''}`} />
+        </Button>
+        <Button 
+          variant="outline" 
+          size="sm" 
+          onClick={matchLibrary}
+          className="gap-1 text-xs"
+          title="Re-calculer les profils" 
+          aria-label="Re-calculer les profils de compression"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          Profils
         </Button>
         <Button 
           variant="outline" 
@@ -492,7 +519,7 @@ export function LibraryDetail({
                                 <Undo2 className="w-4 h-4 mr-2" /> Restaurer la sauvegarde
                               </DropdownMenuItem>
                             )}
-                            {(video.status === 'SHOULD_COMPRESS' || video.status === 'UNTESTED') && (
+                            {(video.status === 'SHOULD_COMPRESS' || video.status === 'UNTESTED' || video.status === 'SIZE_OK' || video.status === 'ERROR') && (
                               <DropdownMenuItem onClick={() => handleActionAndRefresh(() => onSetOverride(video.id, 'FORCE_COMPRESS'))}>
                                 <Play className="w-4 h-4 mr-2" /> Forcer l'encodage
                               </DropdownMenuItem>
