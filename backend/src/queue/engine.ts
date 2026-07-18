@@ -183,7 +183,7 @@ function isWithinScheduleWindow(window: { enabled: boolean; startTime: string; e
 
 let queuePausedBySchedule = false;
 
-async function checkScheduleWindow() {
+export async function checkScheduleWindow() {
     try {
         const settings = await prisma.globalSettings.findUnique({ where: { id: '__singleton__' } });
         if (!settings) return;

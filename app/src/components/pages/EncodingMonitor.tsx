@@ -200,25 +200,25 @@ export function EncodingMonitor() {
 
       {/* Stats Cards */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-        <Card className="bg-app-surface border-app-border focus:outline-none focus:ring-2 focus:ring-blue-500 rounded-lg" onClick={() => setFilter(filter === 'active' ? 'all' : 'active')} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') setFilter(filter === 'active' ? 'all' : 'active'); }} aria-label="Filtrer par jobs en cours" >
+        <Card className="bg-app-surface border-app-border focus:outline-none focus:ring-2 focus:ring-ring rounded-lg" onClick={() => setFilter(filter === 'active' ? 'all' : 'active')} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') setFilter(filter === 'active' ? 'all' : 'active'); }} aria-label="Filtrer par jobs en cours" >
           <CardContent className="pt-4 cursor-pointer hover:bg-muted/50 transition-colors rounded-lg">
             <div className="text-2xl font-bold text-primary">{counts.active}</div>
             <div className="text-xs text-app-text-muted/80 flex items-center gap-1"><Activity className="w-3 h-3" />En cours</div>
           </CardContent>
         </Card>
-        <Card className="bg-app-surface border-app-border focus:outline-none focus:ring-2 focus:ring-blue-500 rounded-lg" onClick={() => setFilter(filter === 'waiting' ? 'all' : 'waiting')} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') setFilter(filter === 'waiting' ? 'all' : 'waiting'); }} aria-label="Filtrer par jobs en file">
+        <Card className="bg-app-surface border-app-border focus:outline-none focus:ring-2 focus:ring-ring rounded-lg" onClick={() => setFilter(filter === 'waiting' ? 'all' : 'waiting')} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') setFilter(filter === 'waiting' ? 'all' : 'waiting'); }} aria-label="Filtrer par jobs en file">
           <CardContent className="pt-4 cursor-pointer hover:bg-muted/50 transition-colors rounded-lg">
             <div className="text-2xl font-bold text-app-warning">{counts.waiting}</div>
             <div className="text-xs text-app-text-muted/80 flex items-center gap-1"><Clock className="w-3 h-3" />En file</div>
           </CardContent>
         </Card>
-        <Card className="bg-app-surface border-app-border focus:outline-none focus:ring-2 focus:ring-blue-500 rounded-lg" onClick={() => setFilter(filter === 'completed' ? 'all' : 'completed')} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') setFilter(filter === 'completed' ? 'all' : 'completed'); }} aria-label="Filtrer par jobs terminés">
+        <Card className="bg-app-surface border-app-border focus:outline-none focus:ring-2 focus:ring-ring rounded-lg" onClick={() => setFilter(filter === 'completed' ? 'all' : 'completed')} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') setFilter(filter === 'completed' ? 'all' : 'completed'); }} aria-label="Filtrer par jobs terminés">
           <CardContent className="pt-4 cursor-pointer hover:bg-muted/50 transition-colors rounded-lg">
             <div className="text-2xl font-bold text-app-success">{counts.completed}</div>
             <div className="text-xs text-app-text-muted/80 flex items-center gap-1"><CheckCircle className="w-3 h-3" />Terminés</div>
           </CardContent>
         </Card>
-        <Card className="bg-app-surface border-app-border focus:outline-none focus:ring-2 focus:ring-blue-500 rounded-lg" onClick={() => setFilter(filter === 'failed' ? 'all' : 'failed')} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') setFilter(filter === 'failed' ? 'all' : 'failed'); }} aria-label="Filtrer par jobs échoués">
+        <Card className="bg-app-surface border-app-border focus:outline-none focus:ring-2 focus:ring-ring rounded-lg" onClick={() => setFilter(filter === 'failed' ? 'all' : 'failed')} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') setFilter(filter === 'failed' ? 'all' : 'failed'); }} aria-label="Filtrer par jobs échoués">
           <CardContent className="pt-4 cursor-pointer hover:bg-muted/50 transition-colors rounded-lg">
             <div className="text-2xl font-bold text-app-error">{counts.failed}</div>
             <div className="text-xs text-app-text-muted/80 flex items-center gap-1"><XCircle className="w-3 h-3" />Échoués</div>

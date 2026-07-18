@@ -71,6 +71,24 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
 
   const handleSave = async () => {
     if (!formData.name.trim()) return;
+    
+    // Validate bitrate bracket format
+    if (formData.brBracket) {
+      const brMatch = formData.brBracket.match(/^(\d*):(\d*)$/);
+      if (!brMatch) {
+        setSaveError('Format de plage de bitrate invalide. Utilisez le format min:max (ex: 10000:16000 ou :16000 ou 10000:)');
+        setSaving(false);
+        return;
+      }
+      const min = brMatch[1] ? parseInt(brMatch[1]) : null;
+      const max = brMatch[2] ? parseInt(brMatch[2]) : null;
+      if (min != null && max != null && min >= max) {
+        setSaveError('La valeur minimale doit être strictement inférieure à la valeur maximale dans la plage de bitrate.');
+        setSaving(false);
+        return;
+      }
+    }
+    
     setSaving(true);
     setSaveError(null);
     try {

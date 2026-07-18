@@ -91,7 +91,7 @@ export function LibraryDetail({
         setStats({
           total: data.total,
           pending: data.SHOULD_COMPRESS + data.UNTESTED + data.FORCE_COMPRESS,
-          compressed: data.compressedStats?.count || 0,
+          compressed: data.SIZE_OK || 0,
           bypassed: data.BYPASSED,
           compressing: data.COMPRESSING,
           totalSize: data.totalSize

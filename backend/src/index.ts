@@ -4,7 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { z } from 'zod';
 import { prisma } from './config/prisma';
-import { setEncodeConcurrency, setEncodeRateLimit, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue, scanQueue, getQueueStatus, isEncodeJobActive } from './queue/engine';
+import { setEncodeConcurrency, setEncodeRateLimit, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue, scanQueue, getQueueStatus, isEncodeJobActive, checkScheduleWindow } from './queue/engine';
 import { matchLibraryVideos } from './services/matcher';
 import { restoreVideo } from './services/docker';
 
@@ -37,8 +37,19 @@ function parseProfileIds(raw: string): string[] {
 
 // ========== Zod Validation Schemas ==========
 
+// Validate bitrate bracket format
+function validateBrBracket(brBracket?: string | null): boolean {
+    if (!brBracket) return true;
+    const match = brBracket.match(/^(\d*):(\d*)$/);
+    if (!match) return false;
+    const min = match[1] ? parseInt(match[1]) : null;
+    const max = match[2] ? parseInt(match[2]) : null;
+    if (min != null && max != null && min >= max) return false;
+    return true;
+}
+
 const profileCreateSchema = z.object({
-    name: z.string().min(1, 'Le nom est requis').trim(),
+    name: z.string().min(1, 'Name is required'),
     description: z.string().nullable().optional(),
     type: z.enum(['ENCODE', 'REMUX']).default('ENCODE'),
     minDuration: z.number().int().positive().nullable().optional(),
@@ -201,6 +212,13 @@ app.put('/api/settings', async (req, res) => {
                 console.error('Error updating encode rate limit:', err);
             }
         }
+        if (data.scheduleWindow !== undefined) {
+            try {
+                await checkScheduleWindow();
+            } catch (err) {
+                console.error('Error applying schedule window:', err);
+            }
+        }
 
         res.json({
             ...updated,
@@ -232,6 +250,12 @@ app.post('/api/profiles', async (req, res) => {
             res.status(400).json({ error: 'Validation failed', details: parsed.error.errors });
             return;
         }
+        
+        // Validate bitrate bracket format
+        if (!validateBrBracket(parsed.data.brBracket)) {
+            res.status(400).json({ error: 'Format invalide pour la plage de bitrate. Utilisez min:max (ex: 10000:16000, :16000, 10000:). Si les deux sont présents, min doit être strictement inférieur à max.' });
+            return;
+        }
         const profile = await prisma.compressionProfile.create({ data: parsed.data });
         res.json(profile);
     } catch (err) {
@@ -245,6 +269,12 @@ app.put('/api/profiles/:id', async (req, res) => {
         const parsed = profileUpdateSchema.safeParse(req.body);
         if (!parsed.success) {
             res.status(400).json({ error: 'Validation failed', details: parsed.error.errors });
+            return;
+        }
+        
+        // Validate bitrate bracket format
+        if (parsed.data.brBracket !== undefined && !validateBrBracket(parsed.data.brBracket)) {
+            res.status(400).json({ error: 'Format invalide pour la plage de bitrate. Utilisez min:max (ex: 10000:16000, :16000, 10000:). Si les deux sont présents, min doit être strictement inférieur à max.' });
             return;
         }
         const { id } = req.params;
@@ -365,6 +395,14 @@ app.put('/api/libraries/:id', async (req, res) => {
 app.delete('/api/libraries/:id', async (req, res) => {
     try {
         const { id } = req.params;
+        // Check for active encode jobs on any video in this library
+        const videos = await prisma.video.findMany({ where: { libraryId: id }, select: { id: true } });
+        for (const video of videos) {
+            if (await isEncodeJobActive(video.id)) {
+                res.status(409).json({ error: 'Cannot delete library while videos are being encoded' });
+                return;
+            }
+        }
         await prisma.library.delete({ where: { id } });
         res.json({ success: true });
     } catch (err) {
@@ -556,6 +594,10 @@ app.post('/api/videos/:id/restore', async (req, res) => {
         }
         if (!video.compressedSizeBytes) {
             res.status(400).json({ error: 'Video has not been compressed, nothing to restore' });
+            return;
+        }
+        if (await isEncodeJobActive(id)) {
+            res.status(409).json({ error: 'Cannot restore video while it is being encoded' });
             return;
         }
         const result = await restoreVideo(id);
