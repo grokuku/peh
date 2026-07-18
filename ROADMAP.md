@@ -329,6 +329,75 @@ Les vidéos avec une durée < 8 minutes (480 secondes) sont automatiquement marq
 | `--tmp` | Répertoire temporaire | `tmpDir` |
 | `--no-filter-remux` | Désactiver le filtrage au remux | `noFilterRemux` |
 | `--no-growth-remux` | Désactiver la croissance au remux | `noGrowthRemux` |
+| `--force-encode-before` | Forcer l'encodage des fichiers modifiés avant une date | `forceEncodeBefore` |
+
+### 🏷️ `--tag-filter` — Filtre par tags
+
+Le filtre par tags permet de cibler (ou exclure) des vidéos selon leurs propriétés techniques. Le matcher PEH utilise `deriveVideoTags()` pour générer les tags d'une vidéo et les comparer au `tagFilter` du profil.
+
+#### Grammaire
+
+- Les groupes de tags sont séparés par des **virgules** (`,`) : c'est un **OU logique** entre groupes — la vidéo matche si **au moins un** groupe est satisfait.
+- Au sein d'un groupe, les tags sont concaténés sans séparateur : c'est un **ET logique** — tous les tags du groupe doivent être satisfaits.
+- Chaque tag est préfixé par :
+  - `+` (plus) : la vidéo **doit posséder** ce tag.
+  - `-` (moins) : la vidéo **ne doit pas posséder** ce tag.
+
+**Exemple** : `+sdr-10,-hdr+hevc-10+4k,+sdr-4k`
+
+| Groupe | Lecture | Condition |
+|-------|---------|----------|
+| `+sdr-10` | SDR **et** pas 10-bit | dynamic range = SDR ∧ bit depth ≠ 10 |
+| `-hdr+hevc-10+4k` | pas HDR **et** HEVC **et** 10-bit **et** 4K | dynamic range ≠ HDR ∧ codec = HEVC ∧ bit depth = 10 ∧ resolution = 4K |
+| `+sdr-4k` | SDR **et** pas 4K | dynamic range = SDR ∧ resolution ≠ 4K |
+
+La vidéo matche si l'un de ces trois groupes est entièrement satisfait (OU entre groupes, ET au sein d'un groupe).
+
+#### Tags disponibles
+
+| Catégorie | Tags | Description |
+|-----------|------|-------------|
+| **Codec** | `hevc`, `h264`, `h265`, `mpeg4`, `vp9`, `vp8`, `av1`, `mpeg2`, `mpeg1`, `theora`, `wmv3`, `wmv2`, `wmv1` | Codec vidéo détecté par ffprobe |
+| **Dynamic range** | `sdr`, `hdr`, `hdr10`, `hdr10plus`, `hdr10dolby` | Plage dynamique (SDR vs HDR et variantes) |
+| **Screen resolution** | `8k`, `4k`, `1440p`, `1080p`, `720p`, `576p`, `480p` | Résolution écran (basée sur la hauteur) |
+| **Bit depth** | `8`, `10`, `12`, `14`, `16` | Profondeur de bits (bits par composante couleur) |
+
+#### Comportement de matching PEH
+
+- `deriveVideoTags()` (dans `matcher.ts`) génère les tags de la vidéo à partir des métadonnées ffprobe.
+- Si `tagFilter` est vide ou absent → tous les fichiers matchent (pas de filtrage par tags).
+- Si `tagFilter` est non vide et `deriveVideoTags()` retourne `[]` (métadonnées manquantes) → la vidéo ne matche **pas** (fail-closed).
+
+### 📐 `--br-bracket` — Plage de bitrate
+
+Filtre les vidéos dont le bitrate tombe dans une plage spécifiée.
+
+- **Unité** : Kbps (kilobits par seconde).
+- **Valeurs valides** : entre **10 Kbps** et **100 000 Kbps** (100 Mbps).
+- **Inclusivité** : `min` est **inclusif** (`>=`), `max` est **strictement inférieur** (`<`).
+  - Exemple : `10000:20000` matche les vidéos avec `10000 <= bitrate < 20000` Kbps.
+- **Format** : `min:max` — l'un ou l'autre côté peut être omis :
+  - `10000:` → `bitrate >= 10000` Kbps (pas de maximum).
+  - `:16000` → `bitrate < 16000` Kbps (pas de minimum).
+  - `10000:20000` → `10000 <= bitrate < 20000` Kbps.
+- **Validation** : `validateBrBracket()` dans `index.ts` rejette les formats invalides (min ≥ max, valeurs hors plage).
+
+### 📈 `--max-growth-ratio` — Ratio de croissance maximum
+
+Limite la croissance de la taille du fichier après encodage.
+
+- **Unité** : pourcentage. `100` = 100% de la taille originale.
+- **Plage valide** : entre **10** (10%) et **1000** (1000%).
+- **Désactivation** : `0` désactive la limite (pas de plafond de croissance).
+- Si l'encodage produit un fichier plus grand que `originalSize × (maxGrowthRatio / 100)`, le fichier encodé est rejeté et l'original est conservé.
+
+### 📅 `--force-encode-before` — Forçage par date
+
+Force l'encodage des fichiers dont la date de dernière modification est antérieure à la date spécifiée.
+
+- **Format** : `YYYY-MM-DD` (ex. `2024-01-15`).
+- **Champ du profil** : `forceEncodeBefore`.
+- Combiné avec `--force-encode`, permet de re-encoder les anciens fichiers qui n'ont pas été ré-encodés depuis une certaine date.
 
 ---
 
@@ -695,6 +764,7 @@ L'interface est majoritairement en français, mais `Libraries.tsx` et `Profiles.
 | — | Progress toujours 0 | `executeEncodeJob` n'appelle jamais `job.updateProgress()` — le champ `progress` est toujours 0 dans l'API. |
 | — | Timeout d'encodage 24h | Un encodage bloqué occupe un slot worker pendant 24h avant timeout. |
 | — | `restoreVideo` ne nettoie pas `matchedProfileId` | Après restauration, le profil matché précédent est conservé même s'il n'est plus assigné à la bibliothèque. |
+| **T1** | Gap entre `deriveVideoTags` et le système de tags complet de Pouille Encoder | `backend/src/services/matcher.ts` — `deriveVideoTags()` | `deriveVideoTags()` ne génère que les tags **codec** et **résolution** (hauteur → `4k`, `1080p`, etc.). Pouille Encoder supporte également les tags **dynamic range** (`sdr`, `hdr`, `hdr10`, `hdr10plus`, `hdr10dolby`) et **bit depth** (`8`, `10`, `12`). Si un utilisateur configure un profil avec un `tagFilter` comme `+sdr`, `-hdr`, ou `+10`, PEH ne dérivera pas ces tags → le matcher ne matchera **pas** la vidéo, alors que Pouille Encoder l'aurait matchée. **Fix** : étendre `deriveVideoTags()` pour détecter HDR/SDR via les champs ffprobe `color_transfer`, `color_primaries`, `pix_fmt` et le bit depth via `bits_per_raw_sample`. |
 
 ---
 
@@ -799,6 +869,21 @@ L'interface est majoritairement en français, mais `Libraries.tsx` et `Profiles.
 - **Approche** : `swagger-jsdoc` ou annotation manuelle, servi sur `/api/docs`.
 - **Bénéfice** : Facilite l'intégration et le debugging.
 
+#### Idée 11. Étendre `deriveVideoTags` pour supporter les tags HDR/SDR et bit depth (alignement avec Pouille Encoder)
+- **Objectif** : Combler le gap entre les tags générés par PEH et le système complet de tags de Pouille Encoder.
+- **Problème** : `deriveVideoTags()` ne génère actuellement que les tags codec (`hevc`, `h264`, …) et résolution (`4k`, `1080p`, …). Les tags dynamic range (`sdr`, `hdr`, `hdr10`, `hdr10plus`, `hdr10dolby`) et bit depth (`8`, `10`, `12`) ne sont pas dérivés. Un profil avec `tagFilter: "+sdr"` ou `"-hdr"` ou `"+10"` ne matchera donc aucune vidéo.
+- **Approche** :
+  1. Étendre le probing ffprobe dans `queue/worker.ts` pour capturer `color_transfer`, `color_primaries`, `pix_fmt`, et `bits_per_raw_sample`.
+  2. Stocker ces champs dans le modèle `Video` (nouveaux champs Prisma : `colorTransfer`, `colorPrimaries`, `pixFmt`, `bitDepth`).
+  3. Mettre à jour `deriveVideoTags()` dans `matcher.ts` pour générer les tags dynamic range et bit depth :
+     - **SDR** : `color_transfer` ∈ `{bt709, smpte170m, smpte240m}` ou `pix_fmt` contient `yuv420p` sans `p10le`.
+     - **HDR10** : `color_transfer` = `smpte2084` (PQ).
+     - **HDR10+** : présence de metadata HDR10+ dynamiques (détecté via side_data ffprobe).
+     - **HDR10 Dolby** : `color_transfer` = `dolby_vision` ou présence de side_data Dolby Vision.
+     - **Bit depth** : `bits_per_raw_sample` ou inféré depuis `pix_fmt` (ex. `yuv420p10le` → 10).
+  4. Mettre à jour le fail-closed : si `colorTransfer`/`bitDepth` sont nuls, les tags HDR/SDR/bit depth ne sont pas générés (mais codec/résolution continuent de fonctionner).
+- **Bénéfice** : Alignement complet avec Pouille Encoder, support des filtres `+sdr`, `-hdr`, `+10`, etc.
+
 ---
 
 ## 📊 Résumé de l'état du projet
@@ -809,7 +894,7 @@ L'interface est majoritairement en français, mais `Libraries.tsx` et `Profiles.
 | Issues de priorité haute | 2 (M3, M4) |
 | Issues de priorité moyenne | 5 (m1-m5) |
 | Issues de priorité basse | 2 (d1, L1) |
-| Observations mineures | ~12 |
+| Observations mineures | ~13 (dont T1 : gap deriveVideoTags) |
 | Thèmes disponibles | 5 (Nord, Gruvbox, Dracula, Catppuccin, Solarized) |
 | Pages frontend | 6 (Dashboard, Libraries, LibraryDetail, Profiles, Settings, Encoding) |
 | Endpoints API | 24 |
