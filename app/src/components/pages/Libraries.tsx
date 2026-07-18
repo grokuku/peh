@@ -9,7 +9,8 @@ import {
   X,
   ChevronRight,
   HardDrive,
-  Clock
+  Clock,
+  Zap
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -21,6 +22,7 @@ import { Switch } from '@/components/ui/switch';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { FileBrowser } from '@/components/FileBrowser';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { formatSize } from '@/lib/utils';
 import type { Library, CompressionProfile, LibraryStats } from '@/types';
 
@@ -32,6 +34,7 @@ interface LibrariesProps {
   onUpdate: (id: string, updates: Partial<Library>) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onScan: (id: string) => void;
+  onForceScan: (id: string) => void;
   onSelectLibrary: (id: string) => void;
 }
 
@@ -43,6 +46,7 @@ export function Libraries({
   onUpdate, 
   onDelete, 
   onScan,
+  onForceScan,
   onSelectLibrary 
 }: LibrariesProps) {
   const [isDialogOpen, setIsDialogOpen] = useState(false);
@@ -149,6 +153,12 @@ export function Libraries({
     onScan(id);
   };
 
+  const handleForceScan = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setRequestedScans(prev => new Set(prev).add(id));
+    onForceScan(id);
+  };
+
   const getLibraryStats = (library: Library): LibraryStats => {
     return libraryStats[library.id] || { total: 0, UNTESTED: 0, SIZE_OK: 0, SHOULD_COMPRESS: 0, COMPRESSING: 0, BYPASSED: 0, FORCE_COMPRESS: 0, ERROR: 0 };
   };
@@ -191,16 +201,26 @@ export function Libraries({
                     </div>
                   </div>
                   <div className="flex items-center gap-1 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
-                    <Button 
-                      variant="ghost" 
-                      size="icon"
-                      onClick={(e) => handleScan(library.id, e)}
-                      className="text-app-text-muted hover:text-primary"
-                      aria-label="Scanner"
-                      title="Scanner"
-                    >
-                      <RefreshCw className="w-4 h-4" />
-                    </Button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button 
+                          variant="ghost" 
+                          size="icon"
+                          onClick={(e) => handleScan(library.id, e)}
+                          className="text-app-text-muted hover:text-primary"
+                          aria-label="Scanner"
+                          title="Scanner"
+                        >
+                          <RefreshCw className="w-4 h-4" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="bg-muted border-app-border-light">
+                        <DropdownMenuItem onClick={(e) => { e.stopPropagation(); handleForceScan(library.id, e as any); }}>
+                          <Zap className="w-4 h-4 mr-2" />
+                          Scan forcé
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                     <Button 
                       variant="ghost" 
                       size="icon"

@@ -3,7 +3,7 @@ import {
   ArrowLeft, Film, Clock, Monitor, CheckCircle, XCircle, AlertCircle,
   Loader2, Ban, Play, Search, Filter, MoreHorizontal,
   ArrowUpDown, ArrowUp, ArrowDown, ChevronLeft, ChevronRight,
-  RotateCcw, Undo2, Trash2, RefreshCw, Home
+  RotateCcw, Undo2, Trash2, RefreshCw, Home, Zap
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
@@ -26,6 +26,7 @@ interface LibraryDetailProps {
   profiles: CompressionProfile[];
   onBack: () => void;
   onScanLibrary: (id: string) => void;
+  onForceScanLibrary: (id: string) => void;
   onDeleteLibrary: (id: string) => void;
   onSetOverride: (videoId: string, status: 'BYPASSED' | 'FORCE_COMPRESS', reason?: string) => Promise<void>;
   onSetOverrideBulk: (videoIds: string[], status: 'BYPASSED' | 'FORCE_COMPRESS', reason?: string) => Promise<any>;
@@ -39,6 +40,7 @@ export function LibraryDetail({
   profiles, 
   onBack, 
   onScanLibrary,
+  onForceScanLibrary,
   onDeleteLibrary,
   onSetOverride,
   onSetOverrideBulk,
@@ -297,9 +299,19 @@ export function LibraryDetail({
           <h2 className="text-2xl font-bold text-app-text">{library.name}</h2>
           <p className="text-app-text-muted text-sm">{library.path} • {formatSize(stats.totalSize)}</p>
         </div>
-        <Button variant="outline" size="icon" onClick={() => { setScanRequested(true); onScanLibrary(library.id); }} title="Scanner" aria-label="Scanner la bibliothèque">
-          <RefreshCw className={`w-4 h-4 ${scanRequested || scanProgress ? 'animate-spin' : ''}`} />
-        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" size="icon" onClick={() => { setScanRequested(true); onScanLibrary(library.id); }} title="Scanner" aria-label="Scanner la bibliothèque">
+              <RefreshCw className={`w-4 h-4 ${scanRequested || scanProgress ? 'animate-spin' : ''}`} />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="bg-muted border-app-border-light">
+            <DropdownMenuItem onClick={() => { setScanRequested(true); onForceScanLibrary(library.id); }}>
+              <Zap className="w-4 h-4 mr-2" />
+              Scan forcé
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
         <Button 
           variant="outline" 
           size="sm" 

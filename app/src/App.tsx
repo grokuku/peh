@@ -17,6 +17,7 @@ interface LibraryDetailRouteProps {
   getLibraryById: (id: string) => Library | undefined;
   profiles: CompressionProfile[];
   scanLibrary: (id: string) => void;
+  forceScanLibrary: (id: string) => void;
   deleteLibrary: (id: string) => Promise<void>;
   setVideoOverride: (videoId: string, status: 'BYPASSED' | 'FORCE_COMPRESS', reason?: string) => Promise<void>;
   setVideoOverrideBulk: (videoIds: string[], status: 'BYPASSED' | 'FORCE_COMPRESS', reason?: string) => Promise<any>;
@@ -26,7 +27,7 @@ interface LibraryDetailRouteProps {
 }
 
 /** Wrapper for LibraryDetail that extracts the :id param from the URL */
-function LibraryDetailRoute({ getLibraryById, profiles, scanLibrary, deleteLibrary, setVideoOverride, setVideoOverrideBulk, deleteVideo, retryVideo, restoreVideo }: LibraryDetailRouteProps) {
+function LibraryDetailRoute({ getLibraryById, profiles, scanLibrary, forceScanLibrary, deleteLibrary, setVideoOverride, setVideoOverrideBulk, deleteVideo, retryVideo, restoreVideo }: LibraryDetailRouteProps) {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
 
@@ -42,6 +43,7 @@ function LibraryDetailRoute({ getLibraryById, profiles, scanLibrary, deleteLibra
       profiles={profiles}
       onBack={() => navigate('/libraries')}
       onScanLibrary={scanLibrary}
+      onForceScanLibrary={forceScanLibrary}
       onDeleteLibrary={deleteLibrary}
       onSetOverride={setVideoOverride}
       onSetOverrideBulk={setVideoOverrideBulk}
@@ -68,6 +70,7 @@ function AppRoutes() {
     updateLibrary,
     deleteLibrary,
     scanLibrary,
+    forceScanLibrary,
     setVideoOverride,
     setVideoOverrideBulk,
     deleteVideo,
@@ -143,6 +146,7 @@ function AppRoutes() {
               onUpdate={updateLibrary}
               onDelete={deleteLibrary}
               onScan={scanLibrary}
+              onForceScan={forceScanLibrary}
               onSelectLibrary={handleSelectLibrary}
             />
           } 
@@ -154,6 +158,7 @@ function AppRoutes() {
               getLibraryById={getLibraryById}
               profiles={profiles}
               scanLibrary={scanLibrary}
+              forceScanLibrary={forceScanLibrary}
               deleteLibrary={deleteLibrary}
               setVideoOverride={setVideoOverride}
               setVideoOverrideBulk={setVideoOverrideBulk}

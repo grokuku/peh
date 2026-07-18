@@ -227,6 +227,19 @@ export function useAppState() {
     }
   }, []);
 
+  const forceScanLibrary = useCallback(async (id: string) => {
+    try {
+      const res = await fetch(`/api/libraries/${id}/scan?force=true`, { method: 'POST' });
+      if (!res.ok) throw new Error(`Failed to queue scan: ${res.status}`);
+      toast.success('Scan forcé en file d\'attente');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error sending scan command';
+      console.error(message, err);
+      setError(message);
+      toast.error(message);
+    }
+  }, []);
+
   // --- VIDEO ACTIONS ---
   const setVideoOverride = useCallback(async (videoId: string, status: 'BYPASSED' | 'FORCE_COMPRESS', reason?: string) => {
     try {
@@ -383,7 +396,7 @@ export function useAppState() {
     updateLibrary,
     deleteLibrary,
     scanLibrary,
-    // Video actions
+    forceScanLibrary,
     setVideoOverride,
     setVideoOverrideBulk,
     deleteVideo,

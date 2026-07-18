@@ -772,8 +772,9 @@ app.get('/api/fs/list', async (req, res) => {
 
 app.post('/api/libraries/:id/scan', async (req, res) => {
     const { id } = req.params;
+    const force = req.query.force === 'true';
     try {
-        await scanQueue.add('scan-library', { libraryId: id });
+        await scanQueue.add('scan-library', { libraryId: id, force });
         res.json({ status: 'queued', message: 'Scan job added to queue' });
     } catch (err) {
         console.error(`Error queuing scan for library ${id}:`, err);

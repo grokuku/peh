@@ -15,6 +15,15 @@ const SUPPORTED_EXTENSIONS = ['.mkv', '.mp4', '.mov', '.avi', '.m2ts'];
 const TRAILER_MAX_DURATION = 480; // 8 minutes (seconds)
 
 /**
+ * Detect trailers by filename (e.g. "movie-trailer.mp4", "official_trailer.mkv", "sample.mkv").
+ * Checked before ffprobe to save time.
+ */
+function isTrailerByFilename(filename: string): boolean {
+    const lower = filename.toLowerCase();
+    return lower.includes('trailer') || lower.includes('sample');
+}
+
+/**
  * Extract video stream metadata via ffprobe.
  * Returns { width, height, videoCodec, duration, bitrate } or partial data on failure.
  */
@@ -86,8 +95,8 @@ async function walkDir(dir: string): Promise<string[]> {
 }
 
 const scanWorker = new Worker('library-scan', async (job: Job) => {
-    const { libraryId } = job.data;
-    console.log(`[Worker] Starting scan for library ID: ${libraryId}`);
+    const { libraryId, force = false } = job.data;
+    console.log(`[Worker] Starting scan for library ID: ${libraryId}${force ? ' (FORCE)' : ''}`);
 
     try {
         const library = await prisma.library.findUnique({ where: { id: libraryId } });
@@ -133,69 +142,150 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
             }
 
             if (existing) {
-                // Check if file size has changed (indicates modification)
-                if (BigInt(stats.size) !== existing.originalSizeBytes) {
-                    // Re-probe the changed file to get fresh metadata
-                    const probe = await probeFile(filePath);
-                    
-                    // If it's a trailer, mark as BYPASSED
-                    if (probe.duration != null && probe.duration < TRAILER_MAX_DURATION) {
-                        await prisma.video.update({
-                            where: { id: existing.id },
-                            data: {
-                                originalSizeBytes: BigInt(stats.size),
-                                status: 'BYPASSED',
-                                bypassReason: 'Bande-annonce (durée < 8 min)',
-                                duration: probe.duration,
-                                width: probe.width ?? null,
-                                height: probe.height ?? null,
-                                bitrate: probe.bitrate ?? null,
-                                videoCodec: probe.videoCodec ?? null,
-                                compressedSizeBytes: null,
-                                matchedProfileId: null,
-                                encodeError: null,
-                                lastEncodeOutput: null,
-                            },
-                        });
-                    } else {
-                        // Reset to UNTESTED with fresh metadata so the matcher can work
-                        await prisma.video.update({
-                            where: { id: existing.id },
-                            data: {
-                                originalSizeBytes: BigInt(stats.size),
-                                status: 'UNTESTED',
-                                duration: probe.duration ?? null,
-                                width: probe.width ?? null,
-                                height: probe.height ?? null,
-                                bitrate: probe.bitrate ?? null,
-                                videoCodec: probe.videoCodec ?? null,
-                                compressedSizeBytes: null,
-                                matchedProfileId: null,
-                                encodeError: null,
-                                lastEncodeOutput: null,
-                            },
-                        });
-                    }
-                    updatedCount++;
-                    console.log(`[Worker] File changed, re-probed: ${filePath} (duration=${probe.duration ?? 'unknown'}s)`);
+                const fileChanged = BigInt(stats.size) !== existing.originalSizeBytes;
+
+                if (!force && !fileChanged) {
+                    // Skip unchanged files (normal behavior)
+                    continue;
                 }
-                // Skip files that are unchanged
+
+                // Re-probe the file (changed file, or force rescan)
+                const fileBasename = path.basename(filePath);
+
+                // Trailer by filename (checked before ffprobe to save time)
+                if (isTrailerByFilename(fileBasename)) {
+                    await prisma.video.update({
+                        where: { id: existing.id },
+                        data: {
+                            originalSizeBytes: BigInt(stats.size),
+                            status: 'BYPASSED',
+                            bypassReason: 'Bande-annonce (nom de fichier)',
+                            compressedSizeBytes: null,
+                            matchedProfileId: null,
+                            encodeError: null,
+                            lastEncodeOutput: null,
+                        },
+                    });
+                    updatedCount++;
+                    console.log(`[Worker] Trailer detected by filename, bypassing: ${filePath}`);
+                    continue;
+                }
+
+                const probe = await probeFile(filePath);
+
+                // Trailer by duration
+                if (probe.duration != null && probe.duration < TRAILER_MAX_DURATION) {
+                    await prisma.video.update({
+                        where: { id: existing.id },
+                        data: {
+                            originalSizeBytes: BigInt(stats.size),
+                            status: 'BYPASSED',
+                            bypassReason: 'Bande-annonce (durée < 8 min)',
+                            duration: probe.duration,
+                            width: probe.width ?? null,
+                            height: probe.height ?? null,
+                            bitrate: probe.bitrate ?? null,
+                            videoCodec: probe.videoCodec ?? null,
+                            compressedSizeBytes: null,
+                            matchedProfileId: null,
+                            encodeError: null,
+                            lastEncodeOutput: null,
+                        },
+                    });
+                } else {
+                    // Reset to UNTESTED with fresh metadata so the matcher can work
+                    const updateData: any = {
+                        originalSizeBytes: BigInt(stats.size),
+                        status: 'UNTESTED',
+                        duration: probe.duration ?? null,
+                        width: probe.width ?? null,
+                        height: probe.height ?? null,
+                        bitrate: probe.bitrate ?? null,
+                        videoCodec: probe.videoCodec ?? null,
+                        matchedProfileId: null,
+                        encodeError: null,
+                        lastEncodeOutput: null,
+                    };
+
+                    // Re-check Pouille stats (force rescan or changed file)
+                    if (force || fileChanged) {
+                        updateData.compressedSizeBytes = null;
+                        const pouilleContainer = process.env.POUILLE_CONTAINER_NAME || 'Pouille-encoder';
+                        try {
+                            const { stdout: rawStdout } = await execFileAsync('docker', [
+                                'exec', '-t', '-e', 'TERM=xterm', pouilleContainer,
+                                'stats', filePath
+                            ], { timeout: 30 * 1000 });
+                            const stdout = rawStdout.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\r/g, '');
+
+                            if (stdout.includes('Nb. Encode:   1')) {
+                                const origMatch = stdout.match(/Original Size:\s+([\d.,]+)\s*(bytes|([KMGTP])B)?/i);
+                                const encMatch  = stdout.match(/Encoded Size:\s+([\d.,]+)\s*(bytes|([KMGTP])B)?/i);
+
+                                const parsePouilleSize = (match: RegExpMatchArray | null): bigint | null => {
+                                    if (!match) return null;
+                                    const numStr = match[1].replace(/,/g, '');
+                                    const unit = (match[3] || '').toUpperCase();
+                                    const value = parseFloat(numStr);
+                                    if (isNaN(value)) return null;
+                                    const multipliers: Record<string, bigint> = {
+                                        'K': 1024n, 'M': 1048576n, 'G': 1073741824n, 'T': 1099511627776n, 'P': 1125899906842624n,
+                                    };
+                                    const multiplier = unit ? Number(multipliers[unit] || 1n) : 1;
+                                    return BigInt(Math.round(value * multiplier));
+                                };
+
+                                const originalSize = parsePouilleSize(origMatch);
+                                const encodedSize  = parsePouilleSize(encMatch);
+
+                                if (originalSize != null && originalSize > 0n) {
+                                    updateData.originalSizeBytes = originalSize;
+                                }
+                                if (encodedSize != null && encodedSize > 0n) {
+                                    updateData.compressedSizeBytes = encodedSize;
+                                } else {
+                                    updateData.compressedSizeBytes = BigInt(stats.size);
+                                }
+                            }
+                        } catch (err) {
+                            // Normal if file not compressed yet
+                        }
+                    }
+
+                    await prisma.video.update({
+                        where: { id: existing.id },
+                        data: updateData,
+                    });
+                }
+                updatedCount++;
+                console.log(`[Worker] ${force ? 'Force re-probed' : 'File changed, re-probed'}: ${filePath} (duration=${probe.duration ?? 'unknown'}s)`);
                 continue;
             }
 
             // === New file: process metadata ===
             const fileDir = path.dirname(filePath);
             const fileNameNoExt = path.parse(filePath).name;
-            
+            const fileBasename = path.basename(filePath);
+
             // 1. Base data
             let videoData: any = {
-                filename: path.basename(filePath),
+                filename: fileBasename,
                 absolutePath: filePath,
                 lastModified: stats.mtime,
                 originalSizeBytes: BigInt(stats.size),
                 status: 'UNTESTED',
                 libraryId: library.id
             };
+
+            // 1.5 Trailer by filename (checked before ffprobe to save time)
+            if (isTrailerByFilename(fileBasename)) {
+                videoData.status = 'BYPASSED';
+                videoData.bypassReason = 'Bande-annonce (nom de fichier)';
+                console.log(`[Worker] Trailer detected by filename, bypassing: ${filePath}`);
+                await prisma.video.create({ data: videoData });
+                newCount++;
+                continue;
+            }
 
             // 2. NFO Parsing (Metadata)
             try {
@@ -317,7 +407,7 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
         // Phase 2.5: Mark existing trailers as BYPASSED
         // After processing all files and removing missing ones,
         // also mark any videos with known short duration as bypassed.
-        const trailersUpdated = await prisma.video.updateMany({
+        const trailersByDuration = await prisma.video.updateMany({
             where: {
                 libraryId: library.id,
                 duration: { not: null, lt: TRAILER_MAX_DURATION },
@@ -330,8 +420,42 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
                 compressedSizeBytes: null,
             },
         });
-        if (trailersUpdated.count > 0) {
-            console.log(`[Worker] Bypassed ${trailersUpdated.count} existing trailers (duration < ${TRAILER_MAX_DURATION}s)`);
+        if (trailersByDuration.count > 0) {
+            console.log(`[Worker] Bypassed ${trailersByDuration.count} existing trailers (duration < ${TRAILER_MAX_DURATION}s)`);
+        }
+
+        // Also mark videos whose filename looks like a trailer ("trailer" or "sample")
+        const trailersByFilename = await prisma.video.updateMany({
+            where: {
+                libraryId: library.id,
+                filename: { contains: 'trailer' },
+                status: { notIn: ['BYPASSED', 'COMPRESSING'] },
+            },
+            data: {
+                status: 'BYPASSED',
+                bypassReason: 'Bande-annonce (nom de fichier)',
+                matchedProfileId: null,
+                compressedSizeBytes: null,
+            },
+        });
+        if (trailersByFilename.count > 0) {
+            console.log(`[Worker] Bypassed ${trailersByFilename.count} existing trailers (filename contains "trailer")`);
+        }
+        const trailersBySample = await prisma.video.updateMany({
+            where: {
+                libraryId: library.id,
+                filename: { contains: 'sample' },
+                status: { notIn: ['BYPASSED', 'COMPRESSING'] },
+            },
+            data: {
+                status: 'BYPASSED',
+                bypassReason: 'Bande-annonce (nom de fichier)',
+                matchedProfileId: null,
+                compressedSizeBytes: null,
+            },
+        });
+        if (trailersBySample.count > 0) {
+            console.log(`[Worker] Bypassed ${trailersBySample.count} existing trailers (filename contains "sample")`);
         }
 
         // Phase 3: Run waterfall matching on all UNTESTED videos
