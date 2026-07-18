@@ -68,6 +68,8 @@ export function Libraries({
   // Track locally-requested scans for immediate feedback
   const [requestedScans, setRequestedScans] = useState<Set<string>>(new Set());
   const [deleteTarget, setDeleteTarget] = useState<Library | null>(null);
+  // Clock tick to refresh the "next scan" countdown display
+  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     const fetchScans = async () => {
@@ -90,11 +92,29 @@ export function Libraries({
           });
         }
       } catch {}
+      setNow(Date.now());
     };
     fetchScans();
     const interval = setInterval(fetchScans, 3000);
     return () => clearInterval(interval);
   }, []);
+
+  /**
+   * Compute a human-readable countdown until the next auto-scan.
+   * Returns null when autoScan is disabled, no lastScan is available,
+   * or the next scan time has already passed.
+   */
+  const getNextScanCountdown = (library: Library): string | null => {
+    if (!library.autoScan || !library.scanInterval || !library.lastScan) return null;
+    const lastScanMs = new Date(library.lastScan).getTime();
+    if (isNaN(lastScanMs)) return null;
+    const nextScanMs = lastScanMs + library.scanInterval * 60_000;
+    const remainingMs = nextScanMs - now;
+    if (remainingMs <= 0) return null; // due/overdue — scheduler will pick it up
+    const remainingMin = Math.ceil(remainingMs / 60_000);
+    if (remainingMin < 1) return 'Prochain scan imminent';
+    return `Prochain scan dans ${remainingMin}min`;
+  };
 
   const handleAdd = () => {
     setEditingLibrary(null);
@@ -273,6 +293,18 @@ export function Libraries({
                     </div>
                   </div>
                 )}
+
+                {/* Next auto-scan countdown (only when no scan is running) */}
+                {!activeScans[library.id] && !requestedScans.has(library.id) && (() => {
+                  const countdown = getNextScanCountdown(library);
+                  if (!countdown) return null;
+                  return (
+                    <div className="flex items-center gap-2 text-sm text-app-text-muted">
+                      <Clock className="w-4 h-4" />
+                      <span>{countdown}</span>
+                    </div>
+                  );
+                })()}
 
                 {/* Stats */}
                 <div className="grid grid-cols-4 gap-2">
