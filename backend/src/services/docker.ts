@@ -96,12 +96,24 @@ async function preFlightCheck(videoId: string): Promise<{ currentSize: bigint; v
     try {
         const stat = await fs.stat(video.absolutePath);
         const currentSize = BigInt(stat.size);
-        
-        if (currentSize !== video.originalSizeBytes) {
-            // File has been modified since scan — reset to UNTESTED
+
+        // Pouille encodes/remuxes in place: for an already-processed video the
+        // file on disk is the compressed version, so compare against the
+        // compressed size. Comparing against the original size would flag every
+        // processed video as "changed" and corrupt originalSizeBytes.
+        const referenceSize = video.compressedSizeBytes ?? video.originalSizeBytes;
+
+        if (currentSize !== referenceSize) {
+            // File has been modified since scan — reset to UNTESTED.
+            // The current file is the new reference: both sizes are cleared so
+            // the matcher re-evaluates from scratch.
             await prisma.video.update({
                 where: { id: videoId },
-                data: { status: 'UNTESTED', originalSizeBytes: currentSize },
+                data: {
+                    status: 'UNTESTED',
+                    originalSizeBytes: currentSize,
+                    compressedSizeBytes: null,
+                },
             });
             throw new Error(`File size changed for ${video.absolutePath}. Resetting to UNTESTED.`);
         }

@@ -197,6 +197,7 @@ export function matchVideoAgainstProfiles(
         width?: number | null;
         height?: number | null;
         originalSizeBytes: bigint;
+        compressedSizeBytes?: bigint | null;
         bitrate?: bigint | null;
         videoCodec?: string | null;
     },
@@ -218,12 +219,35 @@ export function matchVideoAgainstProfiles(
         return { matched: false, profileId: null };
     }
 
-    const videoSizeMb = Number(video.originalSizeBytes) / (1024 * 1024);
-    const videoBitrateKbps = video.bitrate ? Number(video.bitrate) / 1000 : null;
+    // Decision is based on the CURRENT state of the file:
+    // - never processed → current size = original size
+    // - already compressed/remuxed → current size = compressed size, and the
+    //   effective bitrate (size / duration) drives retry decisions.
+    const hasBeenProcessed = video.compressedSizeBytes != null;
+    const currentSizeBytes = video.compressedSizeBytes ?? video.originalSizeBytes;
+    const videoSizeMb = Number(currentSizeBytes) / (1024 * 1024);
+    const videoBitrateKbps = video.duration && video.duration > 0
+        ? (Number(currentSizeBytes) * 8) / 1000 / video.duration
+        : (video.bitrate ? Number(video.bitrate) / 1000 : null);
     const videoHeight = video.height || (video.width ? Math.round(video.width * 9 / 16) : null);
     const videoTags = deriveVideoTags(video);
 
     for (const profile of profiles) {
+        // Already-processed file: only re-attempt when its effective bitrate is
+        // still above the profile's threshold (brBracket), or forceEncode is set.
+        // The other filters were already satisfied at first processing; re-applying
+        // them (e.g. minSize on a compressed file) would cause endless re-encodes.
+        if (hasBeenProcessed) {
+            let retry = profile.forceEncode;
+            if (!retry && profile.brBracket) {
+                const bracket = parseBitrateBracket(profile.brBracket);
+                retry = (bracket.min == null || (videoBitrateKbps != null && videoBitrateKbps >= bracket.min))
+                     && (bracket.max == null || (videoBitrateKbps != null && videoBitrateKbps < bracket.max));
+            }
+            if (retry) return { matched: true, profileId: profile.id };
+            continue;
+        }
+
         let matches = true;
 
         // Duration filter — FAIL-CLOSED: if a duration criterion is set but the video

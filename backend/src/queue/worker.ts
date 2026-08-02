@@ -27,7 +27,7 @@ function isTrailerByFilename(filename: string): boolean {
  * Extract video stream metadata via ffprobe.
  * Returns { width, height, videoCodec, duration, bitrate } or partial data on failure.
  */
-async function probeFile(filePath: string): Promise<{
+async function probeFile(filePath: string, fileSizeBytes?: bigint): Promise<{
     width?: number;
     height?: number;
     videoCodec?: string;
@@ -58,6 +58,12 @@ async function probeFile(filePath: string): Promise<{
                 if (!isNaN(Number(cleanBitrate))) {
                     result.bitrate = BigInt(cleanBitrate);
                 }
+            }
+
+            // Fallback: compute the effective bitrate from size + duration when the
+            // container reports none (ffprobe returns "N/A" for many MKV remuxes).
+            if (result.bitrate == null && fileSizeBytes != null && result.duration != null && result.duration > 0) {
+                result.bitrate = BigInt(Math.round((Number(fileSizeBytes) * 8) / result.duration));
             }
         }
         return result;
@@ -94,6 +100,48 @@ async function walkDir(dir: string): Promise<string[]> {
     return results;
 }
 
+/**
+ * Parse `Pouille-encoder stats` output.
+ *
+ * Real output format (binary units — 1 GBi = 1024³ bytes):
+ *   Nb. Encode:   0                           Nb. Remux:    1
+ *   From:         21.25 GBi                   To:           21.23 GBi
+ *   Gain:         14.47 MBi                   Shrunk by:    0 %
+ *   Over 1 videos
+ *
+ * `From` = size before the last processing, `To` = size after it.
+ */
+function parsePouilleStats(stdout: string): {
+    nbEncode: number;
+    nbRemux: number;
+    fromBytes?: bigint;
+    toBytes?: bigint;
+} {
+    const nbEncode = parseInt(stdout.match(/Nb\. Encode:\s+(\d+)/i)?.[1] ?? '0', 10) || 0;
+    const nbRemux = parseInt(stdout.match(/Nb\. Remux:\s+(\d+)/i)?.[1] ?? '0', 10) || 0;
+
+    const parseSize = (label: 'From' | 'To'): bigint | undefined => {
+        const m = stdout.match(new RegExp(`${label}:\\s+([\\d.,]+)\\s*([KMGTP])?B?i?`, 'i'));
+        if (!m) return undefined;
+        const value = parseFloat(m[1].replace(/,/g, ''));
+        if (isNaN(value)) return undefined;
+        const unit = (m[2] || '').toUpperCase();
+        const multipliers: Record<string, bigint> = {
+            'K': 1024n, 'M': 1048576n, 'G': 1073741824n, 'T': 1099511627776n, 'P': 1125899906842624n,
+        };
+        const mult = unit ? multipliers[unit] || 1n : 1n;
+        // Keep 2-decimal precision: 21.25 GBi → 2125 × 2^30 / 100
+        return BigInt(Math.round(value * 100)) * mult / 100n;
+    };
+
+    return {
+        nbEncode,
+        nbRemux,
+        fromBytes: parseSize('From'),
+        toBytes: parseSize('To'),
+    };
+}
+
 const scanWorker = new Worker('library-scan', async (job: Job) => {
     const { libraryId, force = false } = job.data;
     console.log(`[Worker] Starting scan for library ID: ${libraryId}${force ? ' (FORCE)' : ''}`);
@@ -105,7 +153,7 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
         // === OPTIMIZATION: Batch fetch all existing videos for this library ===
         const existingVideos = await prisma.video.findMany({
             where: { libraryId: library.id },
-            select: { id: true, absolutePath: true, originalSizeBytes: true },
+            select: { id: true, absolutePath: true, originalSizeBytes: true, compressedSizeBytes: true },
         });
         const existingMap = new Map(existingVideos.map(v => [v.absolutePath, v]));
 
@@ -142,7 +190,11 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
             }
 
             if (existing) {
-                const fileChanged = BigInt(stats.size) !== existing.originalSizeBytes;
+                // Compare against the compressed size when the file was already
+                // processed (Pouille encodes in place, so fs.stat returns the
+                // compressed size, which never equals the stored original size).
+                const referenceSize = existing.compressedSizeBytes ?? existing.originalSizeBytes;
+                const fileChanged = BigInt(stats.size) !== referenceSize;
 
                 if (!force && !fileChanged) {
                     // Skip unchanged files (normal behavior)
@@ -171,7 +223,7 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
                     continue;
                 }
 
-                const probe = await probeFile(filePath);
+                const probe = await probeFile(filePath, BigInt(stats.size));
 
                 // Trailer by duration
                 if (probe.duration != null && probe.duration < TRAILER_MAX_DURATION) {
@@ -218,33 +270,27 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
                             ], { timeout: 30 * 1000 });
                             const stdout = rawStdout.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\r/g, '');
 
-                            if (stdout.includes('Nb. Encode:   1')) {
-                                const origMatch = stdout.match(/Original Size:\s+([\d.,]+)\s*(bytes|([KMGTP])B)?/i);
-                                const encMatch  = stdout.match(/Encoded Size:\s+([\d.,]+)\s*(bytes|([KMGTP])B)?/i);
-
-                                const parsePouilleSize = (match: RegExpMatchArray | null): bigint | null => {
-                                    if (!match) return null;
-                                    const numStr = match[1].replace(/,/g, '');
-                                    const unit = (match[3] || '').toUpperCase();
-                                    const value = parseFloat(numStr);
-                                    if (isNaN(value)) return null;
-                                    const multipliers: Record<string, bigint> = {
-                                        'K': 1024n, 'M': 1048576n, 'G': 1073741824n, 'T': 1099511627776n, 'P': 1125899906842624n,
-                                    };
-                                    const multiplier = unit ? Number(multipliers[unit] || 1n) : 1;
-                                    return BigInt(Math.round(value * multiplier));
-                                };
-
-                                const originalSize = parsePouilleSize(origMatch);
-                                const encodedSize  = parsePouilleSize(encMatch);
-
-                                if (originalSize != null && originalSize > 0n) {
-                                    updateData.originalSizeBytes = originalSize;
-                                }
-                                if (encodedSize != null && encodedSize > 0n) {
-                                    updateData.compressedSizeBytes = encodedSize;
+                            const pouille = parsePouilleStats(stdout);
+                            if (pouille.nbEncode >= 1 || pouille.nbRemux >= 1) {
+                                const statsSize = BigInt(stats.size);
+                                if (pouille.toBytes != null && pouille.toBytes > 0n) {
+                                    // Pouille encodes/remuxes in place: the current file is the
+                                    // processed one when its size matches `To` (within display
+                                    // rounding, ~1% tolerance).
+                                    const toStatsRatio = Math.abs(Number(pouille.toBytes) - Number(statsSize)) / Math.max(Number(statsSize), 1);
+                                    if (toStatsRatio < 0.01) {
+                                        if (pouille.fromBytes != null && pouille.fromBytes > 0n) {
+                                            // Restore the true original size before processing
+                                            updateData.originalSizeBytes = pouille.fromBytes;
+                                        }
+                                        updateData.compressedSizeBytes = pouille.toBytes;
+                                    }
+                                    // If the current file no longer matches `To`, it was replaced
+                                    // by an original/modified version after processing → keep
+                                    // originalSizeBytes = stats.size and compressedSizeBytes = null.
                                 } else {
-                                    updateData.compressedSizeBytes = BigInt(stats.size);
+                                    // Processed but no size parsed → mark as processed with current size
+                                    updateData.compressedSizeBytes = statsSize;
                                 }
                             }
                         } catch (err) {
@@ -324,7 +370,7 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
 
             // 3. FFprobe (Technical details) — reuse the helper
             try {
-                const probe = await probeFile(filePath);
+                const probe = await probeFile(filePath, BigInt(stats.size));
                 if (probe.width != null) videoData.width = probe.width;
                 if (probe.height != null) videoData.height = probe.height;
                 if (probe.videoCodec != null) videoData.videoCodec = probe.videoCodec;
@@ -351,32 +397,16 @@ const scanWorker = new Worker('library-scan', async (job: Job) => {
                     ], { timeout: 30 * 1000 });
                     const stdout = rawStdout.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\r/g, '');
 
-                    if (stdout.includes('Nb. Encode:   1')) {
-                        const origMatch = stdout.match(/Original Size:\s+([\d.,]+)\s*(bytes|([KMGTP])B)?/i);
-                        const encMatch  = stdout.match(/Encoded Size:\s+([\d.,]+)\s*(bytes|([KMGTP])B)?/i);
-
-                        const parsePouilleSize = (match: RegExpMatchArray | null): bigint | null => {
-                            if (!match) return null;
-                            const numStr = match[1].replace(/,/g, '');
-                            const unit = (match[3] || '').toUpperCase();
-                            const value = parseFloat(numStr);
-                            if (isNaN(value)) return null;
-                            const multipliers: Record<string, bigint> = {
-                                'K': 1024n, 'M': 1048576n, 'G': 1073741824n, 'T': 1099511627776n, 'P': 1125899906842624n,
-                            };
-                            const multiplier = unit ? Number(multipliers[unit] || 1n) : 1;
-                            return BigInt(Math.round(value * multiplier));
-                        };
-
-                        const originalSize = parsePouilleSize(origMatch);
-                        const encodedSize  = parsePouilleSize(encMatch);
-
-                        if (originalSize != null && originalSize > 0n) {
-                            videoData.originalSizeBytes = originalSize;
+                    const pouille = parsePouilleStats(stdout);
+                    if (pouille.nbEncode >= 1 || pouille.nbRemux >= 1) {
+                        if (pouille.fromBytes != null && pouille.fromBytes > 0n) {
+                            // True original size before processing (more accurate than fs.stat)
+                            videoData.originalSizeBytes = pouille.fromBytes;
                         }
-                        if (encodedSize != null && encodedSize > 0n) {
-                            videoData.compressedSizeBytes = encodedSize;
+                        if (pouille.toBytes != null && pouille.toBytes > 0n) {
+                            videoData.compressedSizeBytes = pouille.toBytes;
                         } else {
+                            // Processed but no size parsed → current size is the reference
                             videoData.compressedSizeBytes = BigInt(stats.size);
                         }
                     }

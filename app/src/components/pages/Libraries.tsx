@@ -38,6 +38,44 @@ interface LibrariesProps {
   onSelectLibrary: (id: string) => void;
 }
 
+// Must stay in sync with the backend default (engine.ts:218): the scheduler
+// uses `(lib.scanInterval || 60) * 60 * 1000` to compute the auto-scan cadence.
+const DEFAULT_SCAN_INTERVAL_MIN = 60;
+
+/**
+ * Compute a human-readable countdown until the next auto-scan.
+ * Returns null when autoScan is disabled, no lastScan is available,
+ * or the next scan time has already passed.
+ */
+function getNextScanCountdown(library: Library, now: number): string | null {
+  if (!library.autoScan || !library.lastScan) return null;
+  const intervalMin = library.scanInterval || DEFAULT_SCAN_INTERVAL_MIN;
+  const lastScanMs = new Date(library.lastScan).getTime();
+  if (isNaN(lastScanMs)) return null;
+  const nextScanMs = lastScanMs + intervalMin * 60_000;
+  const remainingMs = nextScanMs - now;
+  if (remainingMs <= 0) return null; // due/overdue — scheduler will pick it up
+  if (remainingMs < 60_000) return 'Prochain scan imminent';
+  const remainingMin = Math.ceil(remainingMs / 60_000);
+  return `Prochain scan dans ${remainingMin}min`;
+}
+
+/**
+ * Displays the countdown to the next auto-scan for a library.
+ * Renders nothing when the countdown is unavailable (autoScan disabled,
+ * no lastScan, or the next scan time has already passed).
+ */
+function NextScanCountdown({ library, now }: { library: Library; now: number }) {
+  const countdown = getNextScanCountdown(library, now);
+  if (!countdown) return null;
+  return (
+    <div className="flex items-center gap-2 text-sm text-app-text-muted">
+      <Clock className="w-4 h-4" />
+      <span>{countdown}</span>
+    </div>
+  );
+}
+
 export function Libraries({ 
   libraries, 
   profiles, 
@@ -60,7 +98,7 @@ export function Libraries({
     description: '',
     profileIds: [] as string[],
     autoScan: false,
-    scanInterval: 60,
+    scanInterval: DEFAULT_SCAN_INTERVAL_MIN,
   });
 
   // Track active library scans from backend polling
@@ -74,7 +112,7 @@ export function Libraries({
   useEffect(() => {
     const fetchScans = async () => {
       try {
-        const res = await fetch('/api/scans/active');
+        const res = await fetch('/api/scans/active', { signal: AbortSignal.timeout(10_000) }); // > 3s poll period: only abort on genuine hangs
         if (res.ok) {
           const data: { libraryId: string; state: string; progress: number }[] = await res.json();
           const map: Record<string, { state: string; progress: number }> = {};
@@ -92,29 +130,25 @@ export function Libraries({
           });
         }
       } catch {}
-      setNow(Date.now());
     };
     fetchScans();
     const interval = setInterval(fetchScans, 3000);
     return () => clearInterval(interval);
   }, []);
 
-  /**
-   * Compute a human-readable countdown until the next auto-scan.
-   * Returns null when autoScan is disabled, no lastScan is available,
-   * or the next scan time has already passed.
-   */
-  const getNextScanCountdown = (library: Library): string | null => {
-    if (!library.autoScan || !library.scanInterval || !library.lastScan) return null;
-    const lastScanMs = new Date(library.lastScan).getTime();
-    if (isNaN(lastScanMs)) return null;
-    const nextScanMs = lastScanMs + library.scanInterval * 60_000;
-    const remainingMs = nextScanMs - now;
-    if (remainingMs <= 0) return null; // due/overdue — scheduler will pick it up
-    const remainingMin = Math.ceil(remainingMs / 60_000);
-    if (remainingMin < 1) return 'Prochain scan imminent';
-    return `Prochain scan dans ${remainingMin}min`;
-  };
+  // Clock tick decoupled from the network poll so the countdown keeps ticking
+  // even if a fetch hangs. Only runs while a countdown is actually visible.
+  // Note: browsers throttle setInterval in background tabs (~1/min), so the
+  // countdown self-corrects on the next tick once the tab regains focus.
+  const hasVisibleCountdown = libraries.some(l =>
+    l.autoScan && l.lastScan && !activeScans[l.id] && !requestedScans.has(l.id));
+  useEffect(() => {
+    if (!hasVisibleCountdown) return;
+    const tick = () => setNow(Date.now());
+    tick();
+    const clock = setInterval(tick, 1000);
+    return () => clearInterval(clock);
+  }, [hasVisibleCountdown]);
 
   const handleAdd = () => {
     setEditingLibrary(null);
@@ -124,7 +158,7 @@ export function Libraries({
       description: '',
       profileIds: [],
       autoScan: false,
-      scanInterval: 60,
+      scanInterval: DEFAULT_SCAN_INTERVAL_MIN,
     });
     setIsDialogOpen(true);
   };
@@ -138,7 +172,7 @@ export function Libraries({
       description: library.description || '',
       profileIds: library.profileIds,
       autoScan: library.autoScan,
-      scanInterval: library.scanInterval || 60,
+      scanInterval: library.scanInterval || DEFAULT_SCAN_INTERVAL_MIN,
     });
     setIsDialogOpen(true);
   };
@@ -295,16 +329,9 @@ export function Libraries({
                 )}
 
                 {/* Next auto-scan countdown (only when no scan is running) */}
-                {!activeScans[library.id] && !requestedScans.has(library.id) && (() => {
-                  const countdown = getNextScanCountdown(library);
-                  if (!countdown) return null;
-                  return (
-                    <div className="flex items-center gap-2 text-sm text-app-text-muted">
-                      <Clock className="w-4 h-4" />
-                      <span>{countdown}</span>
-                    </div>
-                  );
-                })()}
+                {!activeScans[library.id] && !requestedScans.has(library.id) && (
+                  <NextScanCountdown library={library} now={now} />
+                )}
 
                 {/* Stats */}
                 <div className="grid grid-cols-4 gap-2">
@@ -355,7 +382,7 @@ export function Libraries({
                     {library.autoScan && (
                       <span className="flex items-center gap-1 text-app-success">
                         <Clock className="w-4 h-4" />
-                        Auto ({library.scanInterval}min)
+                        Auto ({library.scanInterval || DEFAULT_SCAN_INTERVAL_MIN}min)
                       </span>
                     )}
                   </div>
