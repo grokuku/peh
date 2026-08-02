@@ -1,8 +1,12 @@
 services:
   peh-app:
     container_name: peh-app
-    build:
-      context: .
+    # Image publiée sur GHCR par les workflows GitHub Actions (.github/workflows/).
+    # Choisir la version via PEH_IMAGE_TAG, ex: PEH_IMAGE_TAG=1.2.3 docker compose up -d (défaut: latest).
+    image: ghcr.io/grokuku/peh:${PEH_IMAGE_TAG:-latest}
+    # ⬇️ Ancien build local (Dockerfile racine) — conservé pour reconstruire localement si besoin :
+    # build:
+    #   context: .
     restart: unless-stopped
     ports:
       - "3000:3000"

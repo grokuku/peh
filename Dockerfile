@@ -45,6 +45,12 @@ COPY --from=backend-builder /app/backend/prisma.config.ts ./prisma.config.ts
 COPY --from=frontend-builder /app/frontend/dist ./public
 
 ENV NODE_ENV=production
+
+ARG GIT_COMMIT
+ARG VERSION
+LABEL org.opencontainers.image.revision=$GIT_COMMIT
+LABEL org.opencontainers.image.version=$VERSION
+
 EXPOSE 3000
 
 CMD ["node", "dist/index.js"]
