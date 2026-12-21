@@ -1,18 +1,33 @@
+# =============================================================================
+# PEH — Release : image Docker `latest` + `<version>` + `sha-<court>` (ghcr.io)
+# et incrément automatique du numéro de version (patch) dans `version.txt`.
+#
+#   * déclenchement MANUEL uniquement (`workflow_dispatch`) ;
+#   * lit la version dans `version.txt`, construit et pousse l'image avec cette
+#     version, PUIS incrémente le patch et commit le bump sur la branche ;
+#   * un seul run à la fois (concurrence) pour éviter un double incrément.
+# =============================================================================
 name: Release
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 env:
   REGISTRY: ghcr.io
-  IMAGE: ${{ github.repository }}
+  IMAGE_REPOSITORY: ${{ github.repository }}
 
 jobs:
   release:
+    name: Build, push & bump version
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      packages: write
 
     steps:
       - name: Checkout
@@ -21,9 +36,18 @@ jobs:
       - name: Read version
         id: version
         run: |
-          VERSION=$(cat version.txt | tr -d '[:space:]')
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "Version: $VERSION"
+          set -euo pipefail
+          VERSION="$(tr -d '[:space:]' < version.txt)"
+          if [ -z "${VERSION}" ]; then
+            echo "::error::version.txt est vide."
+            exit 1
+          fi
+          if ! printf '%s' "${VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::version invalide « ${VERSION} » dans version.txt (attendu : MAJOR.MINOR.PATCH)."
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Version lue : ${VERSION}"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -31,49 +55,89 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Login to GitHub Container Registry
+      - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Lowercase image name
+      - name: Resolve image reference and tags
+        id: meta
         run: |
-          echo "IMG=$(echo ${{ env.REGISTRY }}/${{ env.IMAGE }} | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+          set -euo pipefail
+          if [ -z "${IMAGE_REPOSITORY:-}" ]; then
+            echo "::error::github.repository est vide."
+            exit 1
+          fi
+          IMAGE="${REGISTRY}/$(printf '%s' "${IMAGE_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          SHA_SHORT="$(git rev-parse --short HEAD)"
+          {
+            echo "image=${IMAGE}"
+            echo "sha_short=${SHA_SHORT}"
+            echo "tags<<PEH_RELEASE_TAGS"
+            echo "${IMAGE}:${{ steps.version.outputs.version }}"
+            echo "${IMAGE}:latest"
+            echo "${IMAGE}:sha-${SHA_SHORT}"
+            echo "PEH_RELEASE_TAGS"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Image : ${IMAGE}"
+          echo "Tags  : ${IMAGE}:${{ steps.version.outputs.version }}, ${IMAGE}:latest, ${IMAGE}:sha-${SHA_SHORT}"
 
-      - name: Set build args
-        id: vars
-        run: echo "sha_short=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
-
-      - name: Build and push
+      - name: Build and push (release)
         uses: docker/build-push-action@v5
         with:
           context: .
+          file: Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           build-args: |
-            GIT_COMMIT=${{ steps.vars.outputs.sha_short }}
+            GIT_COMMIT=${{ steps.meta.outputs.sha_short }}
             VERSION=${{ steps.version.outputs.version }}
-          tags: |
-            ${{ env.IMG }}:${{ steps.version.outputs.version }}
-            ${{ env.IMG }}:latest
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
-      - name: Increment version
+      - name: Increment version (patch)
+        id: bump
         run: |
-          CURRENT=$(cat version.txt | tr -d '[:space:]')
-          MAJOR=$(echo $CURRENT | cut -d. -f1)
-          MINOR=$(echo $CURRENT | cut -d. -f2)
-          PATCH=$(echo $CURRENT | cut -d. -f3)
-          NEW_PATCH=$((PATCH + 1))
-          NEW_VERSION="$MAJOR.$MINOR.$NEW_PATCH"
-          echo "$NEW_VERSION" > version.txt
-          echo "New version: $NEW_VERSION"
+          set -euo pipefail
+          CURRENT="$(tr -d '[:space:]' < version.txt)"
+          MAJOR="${CURRENT%%.*}"
+          REST="${CURRENT#*.}"
+          MINOR="${REST%%.*}"
+          PATCH="${REST#*.}"
+          NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          echo "${NEW_VERSION}" > version.txt
+          echo "new_version=${NEW_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Nouvelle version : ${NEW_VERSION}"
 
-      - name: Commit new version
+      - name: Commit and push version bump
         run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add version.txt
-          git commit -m "chore: bump version to $(cat version.txt)"
-          git push
+          if git diff --cached --quiet; then
+            echo "::error::aucun changement de version à committer."
+            exit 1
+          fi
+          git commit -m "chore: bump version to $(tr -d '[:space:]' < version.txt)"
+          git push origin "HEAD:${TARGET_BRANCH}"
+        env:
+          TARGET_BRANCH: ${{ github.ref_name }}
+
+      - name: Summary
+        run: |
+          set -euo pipefail
+          {
+            echo "### Image publiée sur ${REGISTRY}"
+            echo
+            echo "| Tag | Référence |"
+            echo "| --- | --- |"
+            echo "| version | \`${{ steps.meta.outputs.image }}:${{ steps.version.outputs.version }}\` |"
+            echo "| latest | \`${{ steps.meta.outputs.image }}:latest\` |"
+            echo "| immuable | \`${{ steps.meta.outputs.image }}:sha-${{ steps.meta.outputs.sha_short }}\` |"
+            echo
+            echo "Version suivante : \`${{ steps.bump.outputs.new_version }}\` (commit de bump poussé)."
+          } >> "${GITHUB_STEP_SUMMARY}"

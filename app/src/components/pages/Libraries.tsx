@@ -10,7 +10,8 @@ import {
   ChevronRight,
   HardDrive,
   Clock,
-  Zap
+  Zap,
+  TrendingDown
 } from '@/components/icons';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -99,6 +100,7 @@ export function Libraries({
     description: '',
     profileIds: [] as string[],
     autoScan: false,
+    watchFs: false,
     scanInterval: DEFAULT_SCAN_INTERVAL_MIN,
   });
 
@@ -155,6 +157,7 @@ export function Libraries({
       description: '',
       profileIds: [],
       autoScan: false,
+      watchFs: false,
       scanInterval: DEFAULT_SCAN_INTERVAL_MIN,
     });
     setIsDialogOpen(true);
@@ -169,6 +172,7 @@ export function Libraries({
       description: library.description || '',
       profileIds: library.profileIds,
       autoScan: library.autoScan,
+      watchFs: library.watchFs ?? false,
       scanInterval: library.scanInterval || DEFAULT_SCAN_INTERVAL_MIN,
     });
     setIsDialogOpen(true);
@@ -342,22 +346,26 @@ export function Libraries({
                 )}
 
                 {/* Stats */}
-                <div className="grid grid-cols-4 gap-2">
-                  <div className="bg-muted/50 rounded-lg p-2 text-center">
-                    <div className="text-lg font-bold text-app-text">{stats.total}</div>
-                    <div className="text-xs text-app-text-muted/80">Total</div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  <div className="bg-muted/50 rounded-md p-1.5 text-center">
+                    <div className="text-base font-bold text-app-text leading-tight">{stats.total}</div>
+                    <div className="text-[10px] text-app-text-muted">Total</div>
                   </div>
-                  <div className="bg-muted/50 rounded-lg p-2 text-center">
-                    <div className="text-lg font-bold text-app-warning">{stats.UNTESTED + stats.SHOULD_COMPRESS + stats.FORCE_COMPRESS}</div>
-                    <div className="text-xs text-app-text-muted/80">En attente</div>
+                  <div className="bg-muted/50 rounded-md p-1.5 text-center">
+                    <div className="text-base font-bold text-app-warning leading-tight">{stats.UNTESTED + stats.SHOULD_COMPRESS + stats.FORCE_COMPRESS}</div>
+                    <div className="text-[10px] text-app-text-muted">En attente</div>
                   </div>
-                  <div className="bg-muted/50 rounded-lg p-2 text-center">
-                    <div className="text-lg font-bold text-app-success">{stats.SIZE_OK}</div>
-                    <div className="text-xs text-app-text-muted/80">Taille OK</div>
+                  <div className="bg-muted/50 rounded-md p-1.5 text-center">
+                    <div className="text-base font-bold text-app-success leading-tight">{stats.SIZE_OK}</div>
+                    <div className="text-[10px] text-app-text-muted">Taille OK</div>
                   </div>
-                  <div className="bg-muted/50 rounded-lg p-2 text-center">
-                    <div className="text-lg font-bold text-app-text-muted">{stats.BYPASSED}</div>
-                    <div className="text-xs text-app-text-muted/80">Exclues</div>
+                  <div className="bg-muted/50 rounded-md p-1.5 text-center">
+                    <div className="text-base font-bold text-app-text-muted leading-tight">{stats.BYPASSED}</div>
+                    <div className="text-[10px] text-app-text-muted">Exclues</div>
+                  </div>
+                  <div className="bg-muted/50 rounded-md p-1.5 text-center">
+                    <div className={`text-base font-bold leading-tight ${stats.ERROR > 0 ? 'text-app-error' : 'text-app-text-muted'}`}>{stats.ERROR}</div>
+                    <div className="text-[10px] text-app-text-muted">Erreurs</div>
                   </div>
                 </div>
 
@@ -381,20 +389,32 @@ export function Libraries({
                 </div>
 
                 {/* Footer info */}
-                <div className="flex items-center justify-between pt-3 border-t border-app-border text-sm">
-                  <div className="flex items-center gap-4">
+                <div className="flex items-center justify-between pt-2 border-t border-app-border text-xs">
+                  <div className="flex flex-wrap items-center gap-3">
                     <span className="flex items-center gap-1 text-app-text-muted">
-                      <HardDrive className="w-4 h-4" />
+                      <HardDrive className="w-3.5 h-3.5" />
                       {formatSize(library.totalSize)}
                     </span>
+                    {library.spaceSaved != null && Number(library.spaceSaved) > 0 && (
+                      <span className="flex items-center gap-1 text-app-success" title="Espace économisé par compression">
+                        <TrendingDown className="w-3.5 h-3.5" />
+                        {formatSize(library.spaceSaved)} économisés
+                      </span>
+                    )}
                     {library.autoScan && (
                       <span className="flex items-center gap-1 text-app-success">
-                        <Clock className="w-4 h-4" />
+                        <Clock className="w-3.5 h-3.5" />
                         Auto ({library.scanInterval || DEFAULT_SCAN_INTERVAL_MIN}min)
                       </span>
                     )}
+                    {library.watchFs && (
+                      <span className="flex items-center gap-1 text-primary" title="Surveillance du dossier (fs.watch)">
+                        <Zap className="w-3.5 h-3.5" />
+                        FS
+                      </span>
+                    )}
                   </div>
-                  <ChevronRight className="w-5 h-5 text-app-text-faint" />
+                  <ChevronRight className="w-4 h-4 text-app-text-faint" />
                 </div>
               </CardContent>
             </Card>
@@ -532,6 +552,20 @@ export function Libraries({
                       <Label className="text-sm text-app-text-muted">min</Label>
                     </div>
                   )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <Switch
+                    id="watch-fs"
+                    checked={formData.watchFs}
+                    onCheckedChange={(checked) => setFormData({ ...formData, watchFs: checked })}
+                  />
+                  <Label htmlFor="watch-fs" className="cursor-pointer">
+                    Surveillance du dossier (FS)
+                  </Label>
+                  <span className="text-xs text-app-text-muted">
+                    scans ciblés des fichiers ajoutés/modifiés/supprimés
+                  </span>
                 </div>
               </div>
 

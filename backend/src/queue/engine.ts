@@ -333,6 +333,17 @@ export async function isEncodeJobActive(videoId: string): Promise<boolean> {
     return state === 'active';
 }
 
+/** Current BullMQ state of a video's encode job (waiting | active | completed | failed | delayed) or null. */
+export async function getEncodeJobState(videoId: string): Promise<string | null> {
+    try {
+        const job = await Job.fromId(encodeQueue, `encode-${videoId}`);
+        if (!job) return null;
+        return await job.getState();
+    } catch {
+        return null;
+    }
+}
+
 /**
  * Enqueue all SHOULD_COMPRESS and FORCE_COMPRESS videos for encoding.
  * Uses jobId based on videoId for O(1) BullMQ deduplication.

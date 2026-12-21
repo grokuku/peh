@@ -54,10 +54,13 @@ export interface Library {
   description?: string;
   profileIds: string[]; // Profiles assigned to this library
   autoScan: boolean;
+  watchFs?: boolean;
   scanInterval?: number; // in minutes
   lastScan?: Date;
   videoCount: number;
   totalSize: number | string; // in bytes (BigInt from API as string)
+  compressedSize?: number | string;
+  spaceSaved?: number | string;
   createdAt: Date;
   updatedAt: Date;
 }

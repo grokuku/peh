@@ -238,9 +238,13 @@ async function runScan(job: Job) {
     const targetVideoIds: string[] | undefined = Array.isArray(job.data.videoIds) && job.data.videoIds.length > 0
         ? job.data.videoIds
         : undefined;
-    const targeted = !!targetVideoIds;
-
-    console.log(`[Worker] Starting scan for library ID: ${libraryId}${force ? ' (FORCE)' : ''}${targeted ? ` (TARGETED ${targetVideoIds!.length})` : ''}`);
+    const targetPaths: string[] | undefined = Array.isArray(job.data.paths) && job.data.paths.length > 0
+        ? job.data.paths
+        : undefined;
+    const rematch = !!job.data.rematch;
+    const targeted = !!targetVideoIds || !!targetPaths || rematch;
+    const modeLabel = targetPaths ? `PATHS ${targetPaths.length}` : targetVideoIds ? `TARGETED ${targetVideoIds.length}` : rematch ? 'REMATCH' : '';
+    console.log(`[Worker] Starting scan for library ID: ${libraryId}${force ? ' (FORCE)' : ''}${modeLabel ? ` (${modeLabel})` : ''}`);
 
     const library = await prisma.library.findUnique({ where: { id: libraryId } });
     if (!library) throw new Error(`Library with id ${libraryId} not found`);
@@ -262,13 +266,28 @@ async function runScan(job: Job) {
         seriesTitle: true,
     } as const;
 
-    const existingVideos = targeted
-        ? await prisma.video.findMany({ where: { libraryId: library.id, id: { in: targetVideoIds } }, select: videoSelect })
-        : await prisma.video.findMany({ where: { libraryId: library.id }, select: videoSelect });
+    let existingVideos;
+    if (targetPaths) {
+        existingVideos = await prisma.video.findMany({ where: { libraryId: library.id, absolutePath: { in: targetPaths } }, select: videoSelect });
+    } else if (rematch) {
+        existingVideos = await prisma.video.findMany({
+            where: {
+                libraryId: library.id,
+                status: { in: ['UNTESTED', 'SHOULD_COMPRESS', 'SIZE_OK'] },
+            },
+            select: videoSelect,
+        });
+    } else if (targetVideoIds) {
+        existingVideos = await prisma.video.findMany({ where: { libraryId: library.id, id: { in: targetVideoIds } }, select: videoSelect });
+    } else {
+        existingVideos = await prisma.video.findMany({ where: { libraryId: library.id }, select: videoSelect });
+    }
     const existingMap = new Map(existingVideos.map(v => [v.absolutePath, v]));
 
     let videoFiles: string[];
-    if (targeted) {
+    if (targetPaths) {
+        videoFiles = targetPaths;
+    } else if (targetVideoIds || rematch) {
         videoFiles = existingVideos.map(v => v.absolutePath);
     } else {
         videoFiles = await walkDir(library.path);
@@ -298,7 +317,21 @@ async function runScan(job: Job) {
         try {
             stats = await fs.stat(filePath);
         } catch (err: any) {
-            if (err.code === 'ENOENT') continue;
+            if (err.code === 'ENOENT') {
+                // File removed on disk detected by the FS watcher: drop the stale DB row
+                if (targetPaths) {
+                    const stale = existingMap.get(filePath);
+                    if (stale) {
+                        try {
+                            await prisma.video.delete({ where: { id: stale.id } });
+                            console.log(`[Worker] Removed deleted file from DB: ${filePath}`);
+                        } catch (delErr) {
+                            console.error(`[Worker] Failed to remove stale video ${stale.id}:`, delErr);
+                        }
+                    }
+                }
+                continue;
+            }
             console.error(`[Worker] Cannot stat ${filePath}:`, err);
             continue;
         }

@@ -20,6 +20,7 @@ model Library {
   path        String   @unique
   description String?
   autoScan    Boolean  @default(false)
+  watchFs     Boolean  @default(false) // Surveillance du dossier (fs.watch → scans ciblés)
   scanInterval Int    @default(60)
   profileIds  String   @default("[]") // JSON
   lastScan    DateTime?              // Last successful scan timestamp (for autoScan scheduling)

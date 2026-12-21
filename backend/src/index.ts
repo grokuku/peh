@@ -4,9 +4,9 @@ import path from 'path';
 import fs from 'fs';
 import { z } from 'zod';
 import { prisma } from './config/prisma';
-import { setEncodeConcurrency, setEncodeRateLimit, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue, scanQueue, getQueueStatus, isEncodeJobActive, checkScheduleWindow, reorderWaitingEncodeJobs, isEncodeSort, encodeSortOrderBy, getEncodeSort } from './queue/engine';
-import { matchLibraryVideos } from './services/matcher';
+import { setEncodeConcurrency, setEncodeRateLimit, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue, scanQueue, getQueueStatus, isEncodeJobActive, getEncodeJobState, checkScheduleWindow, reorderWaitingEncodeJobs, isEncodeSort, encodeSortOrderBy, getEncodeSort } from './queue/engine';
 import { restoreVideo } from './services/docker';
+import { refreshLibraryWatcher, stopLibraryWatcher, syncWatchers } from './services/watcher';
 
 import './queue/worker';
 import './queue/engine';
@@ -89,6 +89,7 @@ const libraryCreateSchema = z.object({
     path: z.string().min(1, 'Le chemin est requis').trim(),
     description: z.string().nullable().optional(),
     autoScan: z.boolean().default(false),
+    watchFs: z.boolean().default(false),
     scanInterval: z.number().int().positive().default(60),
     profileIds: z.array(z.string()).default([]),
 });
@@ -98,6 +99,7 @@ const libraryUpdateSchema = z.object({
     path: z.string().min(1).trim().optional(),
     description: z.string().nullable().optional(),
     autoScan: z.boolean().optional(),
+    watchFs: z.boolean().optional(),
     scanInterval: z.number().int().positive().optional(),
     profileIds: z.array(z.string()).optional(),
 });
@@ -328,16 +330,27 @@ app.get('/api/libraries', async (req, res) => {
             by: ['libraryId'],
             _sum: { originalSizeBytes: true }
         });
+        const compressedSums = await prisma.video.groupBy({
+            by: ['libraryId'],
+            where: { compressedSizeBytes: { not: null } },
+            _sum: { originalSizeBytes: true, compressedSizeBytes: true },
+        });
 
         const parsedLibs = libs.map(l => {
             const libSizeInfo = sizes.find(s => s.libraryId === l.id);
             const libSize = libSizeInfo?._sum?.originalSizeBytes || 0n;
+            const compInfo = compressedSums.find(s => s.libraryId === l.id);
+            const origCompressed = compInfo?._sum?.originalSizeBytes || 0n;
+            const compressedSize = compInfo?._sum?.compressedSizeBytes || 0n;
+            const spaceSaved = origCompressed > compressedSize ? origCompressed - compressedSize : 0n;
             
             return {
                 ...l,
                 profileIds: parseProfileIds(l.profileIds),
                 videoCount: l._count.videos,
                 totalSize: serializeBigInt(libSize),
+                compressedSize: serializeBigInt(compressedSize),
+                spaceSaved: serializeBigInt(spaceSaved),
             };
         });
         res.json(parsedLibs);
@@ -365,10 +378,12 @@ app.post('/api/libraries', async (req, res) => {
                 path: data.path,
                 description: data.description,
                 autoScan: data.autoScan,
+                watchFs: data.watchFs,
                 scanInterval: data.scanInterval,
                 profileIds: JSON.stringify(data.profileIds),
             }
         });
+        refreshLibraryWatcher(lib.id).catch(() => {});
         res.json({ ...lib, profileIds: parseProfileIds(lib.profileIds), videoCount: 0, totalSize: '0' });
     } catch (err) {
         console.error('Error creating library:', err);
@@ -400,6 +415,7 @@ app.put('/api/libraries/:id', async (req, res) => {
             where: { id },
             data: updateData,
         });
+        refreshLibraryWatcher(id).catch(() => {});
         res.json({ ...lib, profileIds: parseProfileIds(lib.profileIds) });
     } catch (err) {
         console.error('Error updating library:', err);
@@ -419,6 +435,7 @@ app.delete('/api/libraries/:id', async (req, res) => {
             }
         }
         await prisma.library.delete({ where: { id } });
+        stopLibraryWatcher(id);
         res.json({ success: true });
     } catch (err) {
         console.error('Error deleting library:', err);
@@ -429,6 +446,33 @@ app.delete('/api/libraries/:id', async (req, res) => {
 // --- Videos API ---
 
 // Legacy generic endpoint (Limited to 100 to prevent crash)
+// --- Video details (metadata + compression/error history for one video) ---
+app.get('/api/videos/:id/details', async (req, res) => {
+    try {
+        const { id } = req.params;
+        const video = await prisma.video.findUnique({
+            where: { id },
+            include: { library: { select: { id: true, name: true } } },
+        });
+        if (!video) {
+            res.status(404).json({ error: 'Video not found' });
+            return;
+        }
+        const profile = video.matchedProfileId
+            ? await prisma.compressionProfile.findUnique({ where: { id: video.matchedProfileId } })
+            : null;
+        const [compressions, errors, jobState] = await Promise.all([
+            prisma.compressionRecord.findMany({ where: { videoId: id }, orderBy: { createdAt: 'desc' }, take: 10 }),
+            prisma.videoError.findMany({ where: { videoId: id }, orderBy: { createdAt: 'desc' }, take: 10 }),
+            getEncodeJobState(id),
+        ]);
+        res.json(serializeBigInt({ video, profile, compressions, errors, jobState }));
+    } catch (err) {
+        console.error('Error fetching video details:', err);
+        res.status(500).json({ error: 'Failed to fetch video details' });
+    }
+});
+
 // --- Videos waiting to be compressed (sorted list; this sort defines the encode queue order) ---
 app.get('/api/videos/to-compress', async (req, res) => {
     try {
@@ -892,6 +936,14 @@ app.get('/api/libraries/:id/stats', async (req, res) => {
             _sum: { originalSizeBytes: true }
         });
 
+        const compressedAgg = await prisma.video.aggregate({
+            where: { libraryId: id, compressedSizeBytes: { not: null } },
+            _sum: { originalSizeBytes: true, compressedSizeBytes: true },
+        });
+        const origCompressed = compressedAgg._sum.originalSizeBytes || 0n;
+        const compressedSize = compressedAgg._sum.compressedSizeBytes || 0n;
+        const spaceSaved = origCompressed > compressedSize ? origCompressed - compressedSize : 0n;
+
         const stats = {
             total: 0,
             UNTESTED: 0,
@@ -901,7 +953,9 @@ app.get('/api/libraries/:id/stats', async (req, res) => {
             BYPASSED: 0,
             FORCE_COMPRESS: 0,
             ERROR: 0,
-            totalSize: sizeAgg._sum.originalSizeBytes ? Number(sizeAgg._sum.originalSizeBytes) : 0
+            totalSize: sizeAgg._sum.originalSizeBytes ? Number(sizeAgg._sum.originalSizeBytes) : 0,
+            compressedSize: Number(compressedSize),
+            spaceSaved: Number(spaceSaved),
         };
 
         statusCounts.forEach((item: any) => {
@@ -980,15 +1034,20 @@ app.get('/api/scans/active', async (req, res) => {
     }
 });
 
-// Re-run matcher for all UNTESTED/SHOULD_COMPRESS videos in a library
+// Re-run profile detection for a library via Pouille dryruns (queued scan, no FS walk)
 app.post('/api/libraries/:id/match', async (req, res) => {
     const { id } = req.params;
     try {
-        const result = await matchLibraryVideos(id);
-        res.json(result);
+        const library = await prisma.library.findUnique({ where: { id } });
+        if (!library) {
+            res.status(404).json({ error: 'Library not found' });
+            return;
+        }
+        await scanQueue.add('scan-library', { libraryId: id, rematch: true });
+        res.json({ status: 'queued', message: 'Rematch queued' });
     } catch (err) {
-        console.error(`Error running matcher for library ${id}:`, err);
-        res.status(500).json({ error: 'Failed to run matcher' });
+        console.error(`Error queuing rematch for library ${id}:`, err);
+        res.status(500).json({ error: 'Failed to queue rematch' });
     }
 });
 
@@ -1268,4 +1327,6 @@ app.get('*', (req, res) => {
 
 app.listen(PORT, () => {
     console.log(`PEH Server listening on port ${PORT}`);
+    // Start FS watchers for libraries with watchFs enabled (give Prisma/Redis a moment)
+    setTimeout(() => { syncWatchers().catch(() => {}); }, 3000);
 });

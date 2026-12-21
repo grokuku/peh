@@ -1,0 +1,115 @@
+# =============================================================================
+# PEH — CI : image Docker de TEST (`:test` + `:sha-<court>`) à chaque push.
+#
+#   * déclenchement : push sur `main` (hors commit de bump `version.txt`) + manuel ;
+#   * publication sur ghcr.io : `:test` (jetable) et `:sha-<court>` (immuable) ;
+#   * ne touche JAMAIS `:latest` ni `:<version>` (réservés à release.yml) ;
+#   * aucune écriture dans le dépôt.
+# =============================================================================
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - version.txt
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+# Si deux pushs s'enchaînent, le plus récent gagne : le run obsolète est annulé
+# et le tag `:test` reflète toujours le dernier commit poussé sur `main`.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_REPOSITORY: ${{ github.repository }}
+
+jobs:
+  image:
+    name: Image Docker de test (build & push :test)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read version
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION="$(tr -d '[:space:]' < version.txt)"
+          if [ -z "${VERSION}" ]; then
+            echo "::error::version.txt est vide."
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Version : ${VERSION}"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve image reference and tags
+        id: meta
+        run: |
+          set -euo pipefail
+          if [ -z "${IMAGE_REPOSITORY:-}" ]; then
+            echo "::error::github.repository est vide."
+            exit 1
+          fi
+          IMAGE="${REGISTRY}/$(printf '%s' "${IMAGE_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          SHA_SHORT="$(git rev-parse --short HEAD)"
+          {
+            echo "image=${IMAGE}"
+            echo "sha_short=${SHA_SHORT}"
+            echo "tags<<PEH_CI_TAGS"
+            echo "${IMAGE}:test"
+            echo "${IMAGE}:sha-${SHA_SHORT}"
+            echo "PEH_CI_TAGS"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Image : ${IMAGE}"
+          echo "Tags  : ${IMAGE}:test, ${IMAGE}:sha-${SHA_SHORT}"
+
+      - name: Build and push (test)
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            GIT_COMMIT=${{ steps.meta.outputs.sha_short }}
+            VERSION=${{ steps.version.outputs.version }}
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Summary
+        run: |
+          set -euo pipefail
+          {
+            echo "### Image de TEST publiée"
+            echo
+            echo "| Tag | Référence |"
+            echo "| --- | --- |"
+            echo "| jetable | \`${{ steps.meta.outputs.image }}:test\` |"
+            echo "| immuable | \`${{ steps.meta.outputs.image }}:sha-${{ steps.meta.outputs.sha_short }}\` |"
+            echo
+            echo "> \`:latest\` et \`:${VERSION}\` ne sont pas touchés."
+          } >> "${GITHUB_STEP_SUMMARY}"
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
