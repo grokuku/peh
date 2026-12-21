@@ -240,6 +240,88 @@ setTimeout(checkAutoScanLibraries, 10_000);
 
 // ==================== ENCODE QUEUE OPERATIONS ====================
 
+// Sort options for the "to compress" list — the chosen sort also defines the encode queue order.
+export const ENCODE_SORTS = [
+    'size_desc', 'size_asc',
+    'filename_asc', 'filename_desc',
+    'duration_desc', 'duration_asc',
+    'createdAt_desc', 'createdAt_asc',
+] as const;
+export type EncodeSort = typeof ENCODE_SORTS[number];
+
+export function isEncodeSort(value: unknown): value is EncodeSort {
+    return typeof value === 'string' && (ENCODE_SORTS as readonly string[]).includes(value);
+}
+
+export function encodeSortOrderBy(sort: EncodeSort): any {
+    switch (sort) {
+        case 'size_asc': return { originalSizeBytes: 'asc' };
+        case 'size_desc': return { originalSizeBytes: 'desc' };
+        case 'filename_asc': return { filename: 'asc' };
+        case 'filename_desc': return { filename: 'desc' };
+        case 'duration_asc': return { duration: 'asc' };
+        case 'duration_desc': return { duration: 'desc' };
+        case 'createdAt_asc': return { createdAt: 'asc' };
+        case 'createdAt_desc': return { createdAt: 'desc' };
+        default: return { originalSizeBytes: 'desc' };
+    }
+}
+
+export async function getEncodeSort(): Promise<EncodeSort> {
+    try {
+        const settings = await prisma.globalSettings.findUnique({ where: { id: '__singleton__' } });
+        if (settings && isEncodeSort(settings.encodeSort)) return settings.encodeSort;
+    } catch (err) {
+        console.error('[Engine] Could not read encodeSort setting:', err);
+    }
+    return 'size_desc';
+}
+
+/**
+ * Re-order the waiting (not active) encode jobs to follow the current encodeSort.
+ * Called when the user changes the sort on the "to compress" page.
+ */
+export async function reorderWaitingEncodeJobs(): Promise<number> {
+    const waiting = await encodeQueue.getWaiting();
+    if (waiting.length === 0) return 0;
+
+    const waitingVideoIds = waiting
+        .map((job) => job.data?.videoId)
+        .filter((id): id is string => typeof id === 'string');
+    if (waitingVideoIds.length === 0) return 0;
+
+    const sort = await getEncodeSort();
+    const videos = await prisma.video.findMany({
+        where: {
+            id: { in: waitingVideoIds },
+            status: { in: ['SHOULD_COMPRESS', 'FORCE_COMPRESS'] },
+            matchedProfileId: { not: null },
+        },
+        orderBy: encodeSortOrderBy(sort),
+        select: { id: true },
+    });
+
+    for (const job of waiting) {
+        try {
+            await job.remove();
+        } catch (err: any) {
+            console.error(`[Engine] Failed to remove waiting job ${job.id}:`, err?.message);
+        }
+    }
+
+    let reordered = 0;
+    for (const video of videos) {
+        try {
+            await encodeQueue.add('encode-video', { videoId: video.id }, { jobId: `encode-${video.id}` });
+            reordered++;
+        } catch (err: any) {
+            console.error(`[Engine] Failed to re-add job for video ${video.id}:`, err?.message);
+        }
+    }
+    console.log(`[Engine] Re-ordered ${reordered} waiting encode job(s) (sort=${sort})`);
+    return reordered;
+}
+
 /**
  * Check whether a video currently has an active encode job in BullMQ.
  * Used to avoid duplicate encodes or deleting a video mid-encode.
@@ -259,11 +341,13 @@ export async function isEncodeJobActive(videoId: string): Promise<boolean> {
  * Returns the number of jobs enqueued.
  */
 export async function enqueueVideosForEncoding(): Promise<number> {
+    const sort = await getEncodeSort();
     const videos = await prisma.video.findMany({
         where: {
             status: { in: ['SHOULD_COMPRESS', 'FORCE_COMPRESS'] },
             matchedProfileId: { not: null },
         },
+        orderBy: encodeSortOrderBy(sort),
         select: { id: true, filename: true },
     });
 
@@ -284,7 +368,7 @@ export async function enqueueVideosForEncoding(): Promise<number> {
         }
     }
 
-    console.log(`[Engine] Enqueued ${enqueued} videos for encoding (out of ${videos.length} ready)`);
+    console.log(`[Engine] Enqueued ${enqueued} videos for encoding (out of ${videos.length} ready, sort=${sort})`);
     return enqueued;
 }
 

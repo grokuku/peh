@@ -30,8 +30,8 @@ RUN npm run build
 FROM node:22-slim
 WORKDIR /app
 
-# Install FFmpeg, OpenSSL, and Docker CLI to allow communication with Pouille-encoder
-RUN apt-get update && apt-get install -y ffmpeg openssl libc6 docker.io && rm -rf /var/lib/apt/lists/*
+# Install OpenSSL and Docker CLI to allow communication with Pouille-encoder
+RUN apt-get update && apt-get install -y openssl libc6 docker.io && rm -rf /var/lib/apt/lists/*
 
 COPY backend/package*.json ./
 RUN npm install --omit=dev

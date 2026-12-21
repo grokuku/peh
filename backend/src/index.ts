@@ -4,7 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { z } from 'zod';
 import { prisma } from './config/prisma';
-import { setEncodeConcurrency, setEncodeRateLimit, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue, scanQueue, getQueueStatus, isEncodeJobActive, checkScheduleWindow } from './queue/engine';
+import { setEncodeConcurrency, setEncodeRateLimit, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue, scanQueue, getQueueStatus, isEncodeJobActive, checkScheduleWindow, reorderWaitingEncodeJobs, isEncodeSort, encodeSortOrderBy, getEncodeSort } from './queue/engine';
 import { matchLibraryVideos } from './services/matcher';
 import { restoreVideo } from './services/docker';
 
@@ -105,6 +105,7 @@ const libraryUpdateSchema = z.object({
 const settingsUpdateSchema = z.object({
     maxConcurrentJobs: z.number().int().min(1).max(16).optional(),
     maxJobsPerHour: z.number().int().min(0).max(1000).optional(),
+    encodeSort: z.enum(['size_desc', 'size_asc', 'filename_asc', 'filename_desc', 'duration_desc', 'duration_asc', 'createdAt_desc', 'createdAt_asc']).optional(),
     scheduleWindow: z.object({
         enabled: z.boolean(),
         startTime: z.string().regex(/^\d{2}:\d{2}$/, 'Format HH:MM requis'),
@@ -153,6 +154,7 @@ async function getOrCreateSettings() {
             id: '__singleton__',
             maxConcurrentJobs: 1,
             maxJobsPerHour: 0,
+            encodeSort: 'size_desc',
             scheduleWindow: JSON.stringify({ enabled: false, startTime: '22:00', endTime: '08:00' }),
         }
     });
@@ -192,6 +194,9 @@ app.put('/api/settings', async (req, res) => {
         if (data.scheduleWindow !== undefined) {
             updateData.scheduleWindow = JSON.stringify(data.scheduleWindow);
         }
+        if (data.encodeSort !== undefined) {
+            updateData.encodeSort = data.encodeSort;
+        }
 
         const updated = await prisma.globalSettings.update({
             where: { id: current.id },
@@ -217,6 +222,16 @@ app.put('/api/settings', async (req, res) => {
                 await checkScheduleWindow();
             } catch (err) {
                 console.error('Error applying schedule window:', err);
+            }
+        }
+        if (data.encodeSort !== undefined) {
+            try {
+                const reordered = await reorderWaitingEncodeJobs();
+                if (reordered > 0) {
+                    console.log(`[Settings] Encode sort updated → re-ordered ${reordered} waiting job(s)`);
+                }
+            } catch (err) {
+                console.error('Error reordering encode queue:', err);
             }
         }
 
@@ -414,6 +429,54 @@ app.delete('/api/libraries/:id', async (req, res) => {
 // --- Videos API ---
 
 // Legacy generic endpoint (Limited to 100 to prevent crash)
+// --- Videos waiting to be compressed (sorted list; this sort defines the encode queue order) ---
+app.get('/api/videos/to-compress', async (req, res) => {
+    try {
+        const page = Math.max(parseInt(req.query.page as string) || 1, 1);
+        const rawLimit = Math.min(Math.max(parseInt(req.query.limit as string) || 100, 1), 500);
+        const requestedSort = req.query.sort as string;
+        const sort = isEncodeSort(requestedSort) ? requestedSort : await getEncodeSort();
+
+        const where = { status: { in: ['SHOULD_COMPRESS', 'FORCE_COMPRESS'] } };
+        const skip = (page - 1) * rawLimit;
+
+        const [total, videos] = await prisma.$transaction([
+            prisma.video.count({ where }),
+            prisma.video.findMany({
+                where,
+                orderBy: encodeSortOrderBy(sort),
+                skip,
+                take: rawLimit,
+                include: { library: { select: { id: true, name: true } } },
+            }),
+        ]);
+
+        const profileIds = Array.from(new Set(videos.map(v => v.matchedProfileId).filter((id): id is string => !!id)));
+        const profiles = profileIds.length
+            ? await prisma.compressionProfile.findMany({
+                where: { id: { in: profileIds } },
+                select: { id: true, name: true, type: true },
+            })
+            : [];
+        const profileMap = new Map(profiles.map(p => [p.id, p]));
+
+        res.json({
+            data: serializeBigInt(videos.map(v => ({
+                ...v,
+                profileName: v.matchedProfileId ? (profileMap.get(v.matchedProfileId)?.name ?? null) : null,
+                profileType: v.matchedProfileId ? (profileMap.get(v.matchedProfileId)?.type ?? null) : null,
+            }))),
+            total,
+            page,
+            totalPages: Math.ceil(total / rawLimit),
+            sort,
+        });
+    } catch (err) {
+        console.error('Error fetching videos to compress:', err);
+        res.status(500).json({ error: 'Failed to fetch videos to compress' });
+    }
+});
+
 app.get('/api/videos', async (req, res) => {
     try {
         const videos = await prisma.video.findMany({ take: 100 });
@@ -553,7 +616,7 @@ app.delete('/api/videos/:id', async (req, res) => {
     }
 });
 
-// Retry a video in ERROR state — resets to UNTESTED so it gets rescanned
+// Retry a video in ERROR state — resets to UNTESTED and re-analyzes it via Pouille (targeted scan)
 app.post('/api/videos/:id/retry', async (req, res) => {
     try {
         const { id } = req.params;
@@ -572,14 +635,124 @@ app.post('/api/videos/:id/retry', async (req, res) => {
                 status: 'UNTESTED',
                 encodeError: null,
                 matchedProfileId: null,
+                matchReason: null,
             },
         });
-        // Re-run matcher for this video's library
-        await matchLibraryVideos(video.libraryId);
-        res.json({ success: true, status: 'UNTESTED' });
+        await scanQueue.add('scan-library', { libraryId: video.libraryId, videoIds: [id] });
+        res.json({ success: true, status: 'UNTESTED', queued: 'scan' });
     } catch (err) {
         console.error('Error retrying video:', err);
         res.status(500).json({ error: 'Failed to retry video' });
+    }
+});
+
+// --- Compression history ---
+app.get('/api/history/compressions', async (req, res) => {
+    try {
+        const page = Math.max(parseInt(req.query.page as string) || 1, 1);
+        const rawLimit = Math.min(Math.max(parseInt(req.query.limit as string) || 100, 1), 500);
+        const skip = (page - 1) * rawLimit;
+        const [total, records] = await prisma.$transaction([
+            prisma.compressionRecord.count(),
+            prisma.compressionRecord.findMany({ orderBy: { createdAt: 'desc' }, skip, take: rawLimit }),
+        ]);
+        res.json({ data: serializeBigInt(records), total, page, totalPages: Math.ceil(total / rawLimit) });
+    } catch (err) {
+        console.error('Error fetching compression history:', err);
+        res.status(500).json({ error: 'Failed to fetch compression history' });
+    }
+});
+
+// --- Error history ---
+app.get('/api/history/errors', async (req, res) => {
+    try {
+        const page = Math.max(parseInt(req.query.page as string) || 1, 1);
+        const rawLimit = Math.min(Math.max(parseInt(req.query.limit as string) || 100, 1), 500);
+        const skip = (page - 1) * rawLimit;
+        const context = req.query.context as string;
+        const where = context && context !== 'all' ? { context } : {};
+        const [total, errors] = await prisma.$transaction([
+            prisma.videoError.count({ where }),
+            prisma.videoError.findMany({ where, orderBy: { createdAt: 'desc' }, skip, take: rawLimit }),
+        ]);
+        res.json({ data: serializeBigInt(errors), total, page, totalPages: Math.ceil(total / rawLimit) });
+    } catch (err) {
+        console.error('Error fetching error history:', err);
+        res.status(500).json({ error: 'Failed to fetch error history' });
+    }
+});
+
+const errorRetrySchema = z.object({ ids: z.array(z.string()).min(1) });
+
+// Retry selected error history entries (bulk)
+app.post('/api/errors/retry', async (req, res) => {
+    const parsed = errorRetrySchema.safeParse(req.body);
+    if (!parsed.success) {
+        res.status(400).json({ error: 'Validation failed', details: parsed.error.errors });
+        return;
+    }
+    try {
+        const errors = await prisma.videoError.findMany({ where: { id: { in: parsed.data.ids } } });
+        const videoIds = Array.from(new Set(errors.map(e => e.videoId).filter((id): id is string => !!id)));
+        const videos = videoIds.length
+            ? await prisma.video.findMany({ where: { id: { in: videoIds } } })
+            : [];
+
+        let retried = 0;
+        let enqueued = 0;
+        let skipped = errors.filter(e => !e.videoId).length;
+        const rescanByLibrary = new Map<string, string[]>();
+
+        for (const video of videos) {
+            if (video.status !== 'ERROR') {
+                skipped++;
+                continue;
+            }
+            const latestError = errors
+                .filter(e => e.videoId === video.id)
+                .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0];
+
+            if (latestError?.context === 'ENCODE' && video.matchedProfileId) {
+                await prisma.video.update({
+                    where: { id: video.id },
+                    data: { status: 'SHOULD_COMPRESS', encodeError: null },
+                });
+                try {
+                    await enqueueSingleVideo(video.id);
+                    enqueued++;
+                    retried++;
+                } catch (err) {
+                    console.error(`Error enqueuing retried video ${video.id}:`, err);
+                    skipped++;
+                }
+            } else {
+                await prisma.video.update({
+                    where: { id: video.id },
+                    data: { status: 'UNTESTED', encodeError: null, matchedProfileId: null, matchReason: null },
+                });
+                const list = rescanByLibrary.get(video.libraryId) ?? [];
+                list.push(video.id);
+                rescanByLibrary.set(video.libraryId, list);
+                retried++;
+            }
+        }
+
+        for (const [libraryId, ids] of rescanByLibrary) {
+            await scanQueue.add('scan-library', { libraryId, videoIds: ids });
+            enqueued += ids.length;
+        }
+
+        if (errors.length > 0) {
+            await prisma.videoError.updateMany({
+                where: { id: { in: errors.map(e => e.id) } },
+                data: { resolvedAt: new Date() },
+            });
+        }
+
+        res.json({ retried, enqueued, skipped });
+    } catch (err) {
+        console.error('Error retrying errors:', err);
+        res.status(500).json({ error: 'Failed to retry errors' });
     }
 });
 

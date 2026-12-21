@@ -11,6 +11,7 @@ model GlobalSettings {
   maxConcurrentJobs Int    @default(1)
   maxJobsPerHour    Int    @default(0)
   scheduleWindow    String // JSON
+  encodeSort        String @default("size_desc")
 }
 
 model Library {
@@ -86,13 +87,14 @@ model Video {
   compressedSizeBytes BigInt?  // Null if never compressed
   lastModified        DateTime
   
-  // Technical Metadata (ffprobe)
+  // Technical Metadata (Pouille Encoder dryrun probe)
   duration        Float?
   width           Int?
   height          Int?
   bitrate         BigInt?
   videoCodec      String?
   audioCodecs     String?
+  videoTags       String? // Tags Pouille (ex: "4K hevc 10 hdr hdr10plus")
   
   // Series/NFO Metadata
   seriesTitle     String?
@@ -102,6 +104,7 @@ model Video {
   // Queue Status
   status          String   @default("UNTESTED")
   matchedProfileId String?
+  matchReason     String? // Reason why the video is selected for compression (profile + criteria)
   lastEncodeOutput String? // Pouille Encoder stdout for diagnostics
   encodeError      String? // Last encode error message
   bypassReason     String? // User-provided reason when status is BYPASSED
@@ -109,10 +112,76 @@ model Video {
   libraryId       String
   library         Library  @relation(fields: [libraryId], references:[id], onDelete: Cascade)
 
+  compressions    CompressionRecord[]
+  errors          VideoError[]
+
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
   
   @@index([status])
   @@index([libraryId])
   @@index([createdAt])
+}
+
+// Historique des compressions réussies (snapshot pour survivre à la suppression)
+model CompressionRecord {
+  id                     String   @id @default(uuid())
+  videoId                String?
+  filename               String
+  absolutePath           String
+  libraryId              String?
+  libraryName            String?
+  profileId              String?
+  profileName            String?
+  startedAt              DateTime
+  finishedAt             DateTime @default(now())
+  durationMs             Int?
+
+  originalSizeBytes      BigInt
+  compressedSizeBytes    BigInt
+  originalBitrate        BigInt?
+  compressedBitrate      BigInt?
+  originalVideoCodec     String?
+  compressedVideoCodec   String?
+  originalWidth          Int?
+  originalHeight         Int?
+  compressedWidth        Int?
+  compressedHeight       Int?
+  originalDuration       Float?
+  compressedDuration     Float?
+
+  gainBytes              BigInt   @default(0)
+  gainPercent            Float    @default(0)
+  output                 String?
+
+  createdAt              DateTime @default(now())
+
+  video                  Video? @relation(fields: [videoId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([videoId])
+  @@index([libraryId])
+}
+
+// Historique des erreurs (scan, encodage, restauration, matching)
+model VideoError {
+  id            String   @id @default(uuid())
+  videoId       String?
+  filename      String?
+  absolutePath  String?
+  libraryId     String?
+  libraryName   String?
+  profileId     String?
+  profileName   String?
+  context       String   // SCAN | ENCODE | RESTORE | MATCH
+  message       String
+  details       String?
+  createdAt     DateTime @default(now())
+  resolvedAt    DateTime?
+
+  video         Video? @relation(fields: [videoId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([videoId])
+  @@index([context])
 }

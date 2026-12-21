@@ -6,11 +6,14 @@ import { Libraries } from '@/components/pages/Libraries';
 import { LibraryDetail } from '@/components/pages/LibraryDetail';
 import { SettingsPage } from '@/components/pages/Settings';
 import { EncodingMonitor } from '@/components/pages/EncodingMonitor';
+import { ToCompress } from '@/components/pages/ToCompress';
+import { CompressionHistory } from '@/components/pages/CompressionHistory';
+import { ErrorHistory } from '@/components/pages/ErrorHistory';
 import { useAppState } from '@/hooks/useAppState';
 import type { CompressionProfile, Library } from '@/types';
 import './App.css';
 
-export type Page = 'dashboard' | 'profiles' | 'libraries' | 'library-detail' | 'settings' | 'encoding';
+export type Page = 'dashboard' | 'profiles' | 'libraries' | 'library-detail' | 'settings' | 'encoding' | 'to-compress' | 'history' | 'errors';
 
 interface LibraryDetailRouteProps {
   getLibraryById: (id: string) => Library | undefined;
@@ -92,6 +95,9 @@ function AppRoutes() {
       'profiles': '/profiles',
       'settings': '/settings',
       'encoding': '/encoding',
+      'to-compress': '/queue',
+      'history': '/history',
+      'errors': '/errors',
     };
     navigate(routeMap[page]);
   };
@@ -133,6 +139,9 @@ function AppRoutes() {
           } 
         />
         <Route path="/encoding" element={<EncodingMonitor />} />
+        <Route path="/queue" element={<ToCompress />} />
+        <Route path="/history" element={<CompressionHistory />} />
+        <Route path="/errors" element={<ErrorHistory />} />
         <Route 
           path="/libraries" 
           element={

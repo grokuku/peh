@@ -83,6 +83,7 @@ export interface Video {
   bitrate: string | null;
   videoCodec: string | null;
   audioCodecs: string | null;
+  videoTags?: string | null;
   
   // Series/NFO metadata
   seriesTitle: string | null;
@@ -92,6 +93,7 @@ export interface Video {
   // Status
   status: VideoStatus;
   matchedProfileId: string | null;
+  matchReason?: string | null;
   lastEncodeOutput: string | null;
   encodeError: string | null;
   bypassReason: string | null;
@@ -146,6 +148,7 @@ export interface GlobalSettings {
   id: string;
   maxConcurrentJobs: number;
   maxJobsPerHour: number;
+  encodeSort?: string;
   scheduleWindow: ScheduleWindow;
 }
 

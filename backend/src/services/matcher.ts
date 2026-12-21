@@ -1,7 +1,7 @@
 import { prisma } from '../config/prisma';
 
 // Safe JSON parse for profileIds with fallback
-function parseProfileIds(raw: string): string[] {
+export function parseProfileIds(raw: string): string[] {
     try {
         return JSON.parse(raw || '[]');
     } catch {
@@ -10,13 +10,25 @@ function parseProfileIds(raw: string): string[] {
     }
 }
 
+/**
+ * Fetch a library's profiles ordered by the library's profileIds waterfall order.
+ */
+export async function getOrderedProfiles(profileIds: string[]) {
+    if (!profileIds.length) return [];
+    const profiles = await prisma.compressionProfile.findMany({
+        where: { id: { in: profileIds } },
+    });
+    const order = new Map<string, number>();
+    profileIds.forEach((id, index) => order.set(id, index));
+    profiles.sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+    return profiles;
+}
 
 /**
  * Parse a bitrate bracket string (e.g. "10000:16000") into { min, max } kbps values.
  * Format: "min:max" where either side can be omitted.
- * Examples: ":16000" → { min: null, max: 16000 }, "5000:" → { min: 5000, max: null }
  */
-function parseBitrateBracket(bracket?: string | null): { min: number | null; max: number | null } {
+export function parseBitrateBracket(bracket?: string | null): { min: number | null; max: number | null } {
     if (!bracket) return { min: null, max: null };
     const parts = bracket.split(':');
     return {
@@ -27,8 +39,6 @@ function parseBitrateBracket(bracket?: string | null): { min: number | null; max
 
 /**
  * Parse a tag filter string (e.g. "+hevc+4k,-hdr").
- * Each group is comma-separated. Each group contains tags prefixed with + or -.
- * Returns an array of groups, each group being an array of { require: bool, tag: string }.
  */
 function parseTagFilter(tagFilter?: string | null): { require: boolean; tag: string }[][] {
     if (!tagFilter) return [];
@@ -43,15 +53,22 @@ function parseTagFilter(tagFilter?: string | null): { require: boolean; tag: str
 
 /**
  * Derive tags from video metadata to match against a profile's tagFilter.
- * Tags include: codec, dynamic range, resolution tier, bit depth.
+ * Uses the tags reported by Pouille Encoder (videoTags) when available.
  */
 function deriveVideoTags(video: {
     videoCodec?: string | null;
     width?: number | null;
     height?: number | null;
+    videoTags?: string | null;
 }): string[] {
     const tags: string[] = [];
-    
+
+    if (video.videoTags) {
+        for (const t of video.videoTags.split(/\s+/)) {
+            if (t) tags.push(t.toLowerCase());
+        }
+    }
+
     // Codec tag (lowercase)
     if (video.videoCodec) {
         tags.push(video.videoCodec.toLowerCase());
@@ -67,7 +84,7 @@ function deriveVideoTags(video: {
     else if (h >= 576) tags.push('576p');
     else if (h >= 480) tags.push('480p');
 
-    return tags;
+    return Array.from(new Set(tags));
 }
 
 /**
@@ -94,19 +111,189 @@ function matchesTagFilter(videoTags: string[], tagFilter: string): boolean {
     return groups.some(group => matchesTagGroup(videoTags, group));
 }
 
+export interface MatchableVideo {
+    duration?: number | null;
+    width?: number | null;
+    height?: number | null;
+    originalSizeBytes: bigint;
+    compressedSizeBytes?: bigint | null;
+    bitrate?: bigint | null;
+    videoCodec?: string | null;
+    videoTags?: string | null;
+}
+
+export interface MatchableProfile {
+    id: string;
+    name: string;
+    minDuration?: number | null;
+    maxDuration?: number | null;
+    minResolution?: number | null;
+    maxResolution?: number | null;
+    minSize?: number | null;
+    maxSize?: number | null;
+    brBracket?: string | null;
+    tagFilter?: string | null;
+    forceEncode: boolean;
+}
+
+export interface CriteriaResult {
+    matches: boolean;
+    reasons: string[];
+    rejections: string[];
+}
+
+function effectiveHeight(video: MatchableVideo): number | null {
+    return video.height || (video.width ? Math.round(video.width * 9 / 16) : null);
+}
+
+function effectiveBitrateKbps(video: MatchableVideo, useCompressed: boolean): number | null {
+    const currentSize = useCompressed
+        ? (video.compressedSizeBytes ?? video.originalSizeBytes)
+        : video.originalSizeBytes;
+    if (video.duration && video.duration > 0) {
+        return (Number(currentSize) * 8) / 1000 / video.duration;
+    }
+    return video.bitrate ? Number(video.bitrate) / 1000 : null;
+}
+
+/**
+ * "House" PEH criteria that do not exist as native Pouille flags:
+ * duration, size (MB) and resolution bounds. Evaluated on the metadata reported
+ * by Pouille (fail-closed when the metadata is missing).
+ */
+export function evaluateHouseCriteria(video: MatchableVideo, profile: MatchableProfile): CriteriaResult {
+    if (profile.forceEncode) {
+        return { matches: true, reasons: ['encodage forcé (forceEncode)'], rejections: [] };
+    }
+    const reasons: string[] = [];
+    const rejections: string[] = [];
+    let matches = true;
+
+    const videoHeight = effectiveHeight(video);
+    const videoSizeMb = Number(video.originalSizeBytes) / (1024 * 1024);
+
+    if (profile.minDuration != null) {
+        if (video.duration == null || video.duration < profile.minDuration) {
+            matches = false;
+            rejections.push(`durée ${video.duration != null ? Math.round(video.duration) + ' s' : 'inconnue'} < minimum ${profile.minDuration} s`);
+        } else {
+            reasons.push(`durée ${Math.round(video.duration)} s ≥ ${profile.minDuration} s`);
+        }
+    }
+    if (profile.maxDuration != null) {
+        if (video.duration == null || video.duration >= profile.maxDuration) {
+            matches = false;
+            rejections.push(`durée ${video.duration != null ? Math.round(video.duration) + ' s' : 'inconnue'} ≥ maximum ${profile.maxDuration} s`);
+        } else {
+            reasons.push(`durée ${Math.round(video.duration!)} s < ${profile.maxDuration} s`);
+        }
+    }
+    if (profile.minResolution != null) {
+        if (videoHeight == null || videoHeight < profile.minResolution) {
+            matches = false;
+            rejections.push(`résolution ${videoHeight != null ? videoHeight + 'p' : 'inconnue'} < minimum ${profile.minResolution}p`);
+        } else {
+            reasons.push(`résolution ${videoHeight}p ≥ ${profile.minResolution}p`);
+        }
+    }
+    if (profile.maxResolution != null) {
+        if (videoHeight == null || videoHeight >= profile.maxResolution) {
+            matches = false;
+            rejections.push(`résolution ${videoHeight != null ? videoHeight + 'p' : 'inconnue'} ≥ maximum ${profile.maxResolution}p`);
+        } else {
+            reasons.push(`résolution ${videoHeight}p < ${profile.maxResolution}p`);
+        }
+    }
+    if (profile.minSize != null) {
+        if (videoSizeMb < profile.minSize) {
+            matches = false;
+            rejections.push(`taille ${videoSizeMb.toFixed(0)} Mo < minimum ${profile.minSize} Mo`);
+        } else {
+            reasons.push(`taille ${videoSizeMb.toFixed(0)} Mo ≥ ${profile.minSize} Mo`);
+        }
+    }
+    if (profile.maxSize != null) {
+        if (videoSizeMb >= profile.maxSize) {
+            matches = false;
+            rejections.push(`taille ${videoSizeMb.toFixed(0)} Mo ≥ maximum ${profile.maxSize} Mo`);
+        } else {
+            reasons.push(`taille ${videoSizeMb.toFixed(0)} Mo < ${profile.maxSize} Mo`);
+        }
+    }
+
+    return { matches, reasons, rejections };
+}
+
+/**
+ * Evaluate the filter criteria that Pouille also supports (brBracket, tagFilter)
+ * directly from DB metadata. Used by the manual re-match route; the automatic
+ * scan delegates these to Pouille (`encode --dryrun`).
+ */
+export function evaluateFiltersInPeh(video: MatchableVideo, profile: MatchableProfile): CriteriaResult {
+    const reasons: string[] = [];
+    const rejections: string[] = [];
+    let matches = true;
+
+    if (profile.brBracket) {
+        const bracket = parseBitrateBracket(profile.brBracket);
+        const kbps = effectiveBitrateKbps(video, false);
+        if (bracket.min != null && (kbps == null || kbps < bracket.min)) {
+            matches = false;
+            rejections.push(`bitrate ${kbps != null ? Math.round(kbps) + ' Kbps' : 'inconnu'} < minimum ${bracket.min} Kbps`);
+        }
+        if (bracket.max != null && (kbps == null || kbps >= bracket.max)) {
+            matches = false;
+            rejections.push(`bitrate ${kbps != null ? Math.round(kbps) + ' Kbps' : 'inconnu'} ≥ maximum ${bracket.max} Kbps`);
+        }
+        if (matches && kbps != null) {
+            reasons.push(`bitrate ${Math.round(kbps)} Kbps dans la plage ${profile.brBracket}`);
+        }
+    }
+
+    if (profile.tagFilter) {
+        const videoTags = deriveVideoTags(video);
+        if (!matchesTagFilter(videoTags, profile.tagFilter)) {
+            matches = false;
+            rejections.push(`tags [${videoTags.join(' ') || 'aucun'}] ne correspondent pas à ${profile.tagFilter}`);
+        } else {
+            reasons.push(`tags compatibles avec ${profile.tagFilter}`);
+        }
+    }
+
+    return { matches, reasons, rejections };
+}
+
+/**
+ * For an already-processed video: only re-attempt when forceEncode is set or
+ * its effective bitrate is still within the profile's brBracket.
+ */
+export function evaluateProcessedVideo(
+    video: MatchableVideo,
+    profiles: MatchableProfile[],
+): { profileId: string; reason: string } | null {
+    const kbps = effectiveBitrateKbps(video, true);
+    for (const profile of profiles) {
+        if (profile.forceEncode) {
+            return { profileId: profile.id, reason: `Profil « ${profile.name} » : ré-encodage forcé (forceEncode)` };
+        }
+        if (profile.brBracket) {
+            const bracket = parseBitrateBracket(profile.brBracket);
+            const within = (bracket.min == null || (kbps != null && kbps >= bracket.min))
+                && (bracket.max == null || (kbps != null && kbps < bracket.max));
+            if (within) {
+                return {
+                    profileId: profile.id,
+                    reason: `Profil « ${profile.name} » : bitrate effectif ${kbps != null ? Math.round(kbps) : '?'} Kbps encore dans la plage ${profile.brBracket} Kbps`,
+                };
+            }
+        }
+    }
+    return null;
+}
+
 /**
  * Run the waterfall matching logic for all UNTESTED videos in a library.
- * 
- * For each video:
- * 1. Fetch the library's ordered profile IDs
- * 2. Test each profile in order (waterfall)
- * 3. First matching profile wins → set SHOULD_COMPRESS + matchedProfileId
- * 4. No profile matches → set SIZE_OK
- * 
- * Also processes SHOULD_COMPRESS videos whose library profiles have changed,
- * re-evaluating them from scratch.
- * 
- * Returns a summary of changes.
+ * (Manual re-match route — the automatic scan delegates filters to Pouille.)
  */
 export async function matchLibraryVideos(libraryId: string): Promise<{
     matched: number;
@@ -115,30 +302,14 @@ export async function matchLibraryVideos(libraryId: string): Promise<{
 }> {
     console.log(`[Matcher] Running waterfall matching for library ${libraryId}`);
 
-    // Fetch the library with its profile IDs
     const library = await prisma.library.findUnique({ where: { id: libraryId } });
     if (!library) {
         throw new Error(`Library ${libraryId} not found`);
     }
 
     const profileIds = parseProfileIds(library.profileIds);
-    
-    // Fetch the profiles in order
-    const profiles = profileIds.length > 0
-        ? await prisma.compressionProfile.findMany({
-            where: { id: { in: profileIds } },
-            orderBy: { createdAt: 'asc' },
-        })
-        : [];
+    const profiles = await getOrderedProfiles(profileIds);
 
-    // Build profile order map (position in the waterfall)
-    const profileOrder = new Map<string, number>();
-    profileIds.forEach((id, index) => profileOrder.set(id, index));
-
-    // Sort profiles by their position in the library's profileIds array
-    profiles.sort((a, b) => (profileOrder.get(a.id) ?? Infinity) - (profileOrder.get(b.id) ?? Infinity));
-
-    // Find videos that need matching: UNTESTED + SHOULD_COMPRESS (re-evaluate) + SIZE_OK (re-evaluate after profile changes)
     const videos = await prisma.video.findMany({
         where: {
             libraryId,
@@ -153,13 +324,14 @@ export async function matchLibraryVideos(libraryId: string): Promise<{
     for (const video of videos) {
         try {
             const result = matchVideoAgainstProfiles(video, profiles);
-            
+
             if (result.matched) {
                 await prisma.video.update({
                     where: { id: video.id },
                     data: {
                         status: 'SHOULD_COMPRESS',
                         matchedProfileId: result.profileId,
+                        matchReason: result.reason,
                     },
                 });
                 matched++;
@@ -169,6 +341,7 @@ export async function matchLibraryVideos(libraryId: string): Promise<{
                     data: {
                         status: 'SIZE_OK',
                         matchedProfileId: null,
+                        matchReason: null,
                     },
                 });
                 sizeOk++;
@@ -177,7 +350,7 @@ export async function matchLibraryVideos(libraryId: string): Promise<{
             console.error(`[Matcher] Error matching video ${video.id}:`, err);
             await prisma.video.update({
                 where: { id: video.id },
-                data: { status: 'ERROR' },
+                data: { status: 'ERROR', encodeError: err instanceof Error ? err.message : 'Match error' },
             });
             errors++;
         }
@@ -189,120 +362,38 @@ export async function matchLibraryVideos(libraryId: string): Promise<{
 
 /**
  * Match a single video against an ordered list of profiles (waterfall).
- * Returns the first matching profile, or null if none match.
  */
 export function matchVideoAgainstProfiles(
-    video: {
-        duration?: number | null;
-        width?: number | null;
-        height?: number | null;
-        originalSizeBytes: bigint;
-        compressedSizeBytes?: bigint | null;
-        bitrate?: bigint | null;
-        videoCodec?: string | null;
-    },
-    profiles: {
-        id: string;
-        minDuration?: number | null;
-        maxDuration?: number | null;
-        minResolution?: number | null;
-        maxResolution?: number | null;
-        minSize?: number | null;
-        maxSize?: number | null;
-        brBracket?: string | null;
-        tagFilter?: string | null;
-        forceEncode: boolean;
-    }[],
-): { matched: boolean; profileId: string | null } {
-    // No profiles assigned → everything is SIZE_OK
+    video: MatchableVideo,
+    profiles: MatchableProfile[],
+): { matched: boolean; profileId: string | null; reason: string | null } {
     if (profiles.length === 0) {
-        return { matched: false, profileId: null };
+        return { matched: false, profileId: null, reason: null };
     }
 
-    // Decision is based on the CURRENT state of the file:
-    // - never processed → current size = original size
-    // - already compressed/remuxed → current size = compressed size, and the
-    //   effective bitrate (size / duration) drives retry decisions.
     const hasBeenProcessed = video.compressedSizeBytes != null;
-    const currentSizeBytes = video.compressedSizeBytes ?? video.originalSizeBytes;
-    const videoSizeMb = Number(currentSizeBytes) / (1024 * 1024);
-    const videoBitrateKbps = video.duration && video.duration > 0
-        ? (Number(currentSizeBytes) * 8) / 1000 / video.duration
-        : (video.bitrate ? Number(video.bitrate) / 1000 : null);
-    const videoHeight = video.height || (video.width ? Math.round(video.width * 9 / 16) : null);
-    const videoTags = deriveVideoTags(video);
+    if (hasBeenProcessed) {
+        const retry = evaluateProcessedVideo(video, profiles);
+        return retry
+            ? { matched: true, profileId: retry.profileId, reason: retry.reason }
+            : { matched: false, profileId: null, reason: null };
+    }
 
     for (const profile of profiles) {
-        // Already-processed file: only re-attempt when its effective bitrate is
-        // still above the profile's threshold (brBracket), or forceEncode is set.
-        // The other filters were already satisfied at first processing; re-applying
-        // them (e.g. minSize on a compressed file) would cause endless re-encodes.
-        if (hasBeenProcessed) {
-            let retry = profile.forceEncode;
-            if (!retry && profile.brBracket) {
-                const bracket = parseBitrateBracket(profile.brBracket);
-                retry = (bracket.min == null || (videoBitrateKbps != null && videoBitrateKbps >= bracket.min))
-                     && (bracket.max == null || (videoBitrateKbps != null && videoBitrateKbps < bracket.max));
-            }
-            if (retry) return { matched: true, profileId: profile.id };
-            continue;
-        }
-
-        let matches = true;
-
-        // Duration filter — FAIL-CLOSED: if a duration criterion is set but the video
-        // has no duration metadata, the profile does NOT match (avoids false positives
-        // on UNTESTED videos whose metadata was cleared after a file-size change).
-        if (profile.minDuration != null && (video.duration == null || video.duration < profile.minDuration)) {
-            matches = false;
-        }
-        if (matches && profile.maxDuration != null && (video.duration == null || video.duration >= profile.maxDuration)) {
-            matches = false;
-        }
-
-        // Resolution filter — FAIL-CLOSED (same rationale)
-        if (profile.minResolution != null && (videoHeight == null || videoHeight < profile.minResolution)) {
-            matches = false;
-        }
-        if (matches && profile.maxResolution != null && (videoHeight == null || videoHeight >= profile.maxResolution)) {
-            matches = false;
-        }
-
-        // Size filter (MB) — originalSizeBytes is always present (from fs.stat)
-        if (matches && profile.minSize != null && videoSizeMb < profile.minSize) {
-            matches = false;
-        }
-        if (matches && profile.maxSize != null && videoSizeMb >= profile.maxSize) {
-            matches = false;
-        }
-
-        // Bitrate bracket filter — FAIL-CLOSED
-        if (matches && profile.brBracket) {
-            const bracket = parseBitrateBracket(profile.brBracket);
-            if (bracket.min != null && (videoBitrateKbps == null || videoBitrateKbps < bracket.min)) {
-                matches = false;
-            }
-            if (matches && bracket.max != null && (videoBitrateKbps == null || videoBitrateKbps >= bracket.max)) {
-                matches = false;
-            }
-        }
-
-        // Tag filter — deriveVideoTags returns [] when codec+height are null,
-        // so matchesTagFilter naturally returns false for non-empty filters (fail-closed)
-        if (matches && profile.tagFilter) {
-            matches = matchesTagFilter(videoTags, profile.tagFilter);
-        }
-
-        // Force encode matches everything (overrides all criteria above)
         if (profile.forceEncode) {
-            matches = true;
+            return { matched: true, profileId: profile.id, reason: `Profil « ${profile.name} » : encodage forcé (forceEncode)` };
         }
-
-        if (matches) {
-            return { matched: true, profileId: profile.id };
-        }
+        const house = evaluateHouseCriteria(video, profile);
+        if (!house.matches) continue;
+        const filters = evaluateFiltersInPeh(video, profile);
+        if (!filters.matches) continue;
+        const reasons = [...house.reasons, ...filters.reasons];
+        return {
+            matched: true,
+            profileId: profile.id,
+            reason: `Profil « ${profile.name} » : ${reasons.join(' · ') || 'critères satisfaits'}`,
+        };
     }
 
-    // No profile matched
-    return { matched: false, profileId: null };
+    return { matched: false, profileId: null, reason: null };
 }

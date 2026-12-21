@@ -2,11 +2,25 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import fs from 'fs/promises';
 import { prisma } from '../config/prisma';
+import { recordCompression, recordVideoError } from './history';
 
 const execFileAsync = promisify(execFile);
 
 // Container name for Pouille Encoder (configurable via env)
 const POUILLE_CONTAINER = process.env.POUILLE_CONTAINER_NAME || 'Pouille-encoder';
+
+function stripAnsi(s: string): string {
+    return s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\r/g, '');
+}
+
+async function getLibraryName(libraryId: string): Promise<string | null> {
+    try {
+        const lib = await prisma.library.findUnique({ where: { id: libraryId }, select: { name: true } });
+        return lib?.name ?? null;
+    } catch {
+        return null;
+    }
+}
 
 /**
  * Generate Pouille Encoder encode arguments from a CompressionProfile.
@@ -73,7 +87,7 @@ export function buildEncodeArgs(videoPath: string, profile: {
     if (profile.noGrowthRemux) args.push('--no-growth-remux');
 
     // System
-    if (profile.threads != null) args.push('--threads', String(profile.threads));
+    if (profile.threads != null) args.push('--thread', String(profile.threads));
     if (profile.noBackup) args.push('--no-backup');
     if (profile.backupDir) args.push('--backup-dir', profile.backupDir);
     if (profile.tmpDir) args.push('--tmp', profile.tmpDir);
@@ -121,10 +135,18 @@ async function preFlightCheck(videoId: string): Promise<{ currentSize: bigint; v
         return { currentSize, video };
     } catch (err: any) {
         if (err.code === 'ENOENT') {
-            // File no longer exists
             await prisma.video.update({
                 where: { id: videoId },
                 data: { status: 'ERROR', encodeError: `File not found: ${video.absolutePath}` },
+            });
+            await recordVideoError({
+                videoId,
+                filename: video.filename,
+                absolutePath: video.absolutePath,
+                libraryId: video.libraryId,
+                libraryName: await getLibraryName(video.libraryId),
+                context: 'ENCODE',
+                message: `File not found: ${video.absolutePath}`,
             });
             throw new Error(`File not found: ${video.absolutePath}`);
         }
@@ -133,26 +155,18 @@ async function preFlightCheck(videoId: string): Promise<{ currentSize: bigint; v
 }
 
 /**
- * Strip ANSI escape codes and carriage returns from TTY output.
- */
-function stripAnsi(s: string): string {
-    return s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\r/g, '');
-}
-
-/**
  * Execute the encoding job for a video.
  * 1. Pre-flight check (file hasn't changed)
  * 2. Load the matched profile
  * 3. Build the Pouille Encoder command
  * 4. Execute via docker exec using execFile (injection-safe)
- * 5. On success: update compressed size, set SIZE_OK
- * 6. On failure: set ERROR
+ * 5. On success: update compressed size, set SIZE_OK, record compression history
+ * 6. On failure: set ERROR, record error history
  */
 export async function executeEncodeJob(videoId: string): Promise<void> {
-    // Step 1: Pre-flight check
     const { video } = await preFlightCheck(videoId);
+    const startedAt = new Date();
 
-    // Step 2: Load the matched profile
     if (!video.matchedProfileId) {
         throw new Error(`Video ${videoId} has no matched profile`);
     }
@@ -164,30 +178,30 @@ export async function executeEncodeJob(videoId: string): Promise<void> {
         throw new Error(`Profile ${video.matchedProfileId} not found`);
     }
 
-    // Step 3: Set status to COMPRESSING
+    const libraryName = await getLibraryName(video.libraryId);
+
     await prisma.video.update({
         where: { id: videoId },
         data: { status: 'COMPRESSING' },
     });
 
-    // Step 4: Build and execute the command using execFile (injection-safe)
     const encodeArgs = buildEncodeArgs(video.absolutePath, profile, video.compressedSizeBytes != null);
-    // -t allocates pseudo-TTY for tput/stty
-    // TERM=xterm provides full terminal capabilities (civis, cnorm, etc.)
     const dockerArgs = ['exec', '-t', '-e', 'TERM=xterm', POUILLE_CONTAINER, ...encodeArgs];
 
     console.log(`[Encoder] Running: docker ${dockerArgs.join(' ')}`);
 
     try {
-        const { stdout: rawStdout, stderr: rawStderr } = await execFileAsync('docker', dockerArgs, { timeout: 24 * 60 * 60 * 1000 });
+        const { stdout: rawStdout, stderr: rawStderr } = await execFileAsync('docker', dockerArgs, {
+            timeout: 24 * 60 * 60 * 1000,
+            maxBuffer: 32 * 1024 * 1024,
+        });
         const stdout = stripAnsi(rawStdout);
         const stderr = stripAnsi(rawStderr);
-        
+
         console.log(`[Encoder] Completed for ${video.filename}`);
         if (stdout) console.log(`[Encoder] stdout:\n${stdout.substring(0, 5000)}`);
         if (stderr) console.log(`[Encoder] stderr:\n${stderr.substring(0, 2000)}`);
 
-        // Step 5: Check new file size
         const newStat = await fs.stat(video.absolutePath);
         const newSize = BigInt(newStat.size);
         const originalSize = video.originalSizeBytes;
@@ -195,26 +209,81 @@ export async function executeEncodeJob(videoId: string): Promise<void> {
         const savedBytes = originalSize > newSize ? originalSize - newSize : 0n;
         console.log(`[Encoder] Video ${video.filename}: ${originalSize.toString()} -> ${newSize.toString()} bytes (ratio: ${ratio}x, saved: ${savedBytes.toString()} bytes)`);
 
+        const finishedAt = new Date();
+        const gainPercent = originalSize > 0n
+            ? Math.round((Number(savedBytes) / Number(originalSize)) * 10000) / 100
+            : 0;
+        const compressedBitrate = video.duration && video.duration > 0
+            ? BigInt(Math.round((Number(newSize) * 8) / video.duration))
+            : null;
+
         await prisma.video.update({
             where: { id: videoId },
             data: {
                 status: 'SIZE_OK',
                 compressedSizeBytes: newSize,
                 lastEncodeOutput: stdout.substring(0, 10000),
-                encodeError: null, // Clear previous errors on success
+                encodeError: null,
             },
         });
 
+        await recordCompression({
+            videoId,
+            filename: video.filename,
+            absolutePath: video.absolutePath,
+            libraryId: video.libraryId,
+            libraryName,
+            profileId: profile.id,
+            profileName: profile.name,
+            startedAt,
+            finishedAt,
+            durationMs: finishedAt.getTime() - startedAt.getTime(),
+            originalSizeBytes: originalSize,
+            compressedSizeBytes: newSize,
+            originalBitrate: video.bitrate,
+            compressedBitrate,
+            originalVideoCodec: video.videoCodec,
+            compressedVideoCodec: profile.encoder ?? video.videoCodec,
+            originalWidth: video.width,
+            originalHeight: video.height,
+            compressedWidth: video.width,
+            compressedHeight: video.height,
+            originalDuration: video.duration,
+            compressedDuration: video.duration,
+            gainBytes: savedBytes,
+            gainPercent,
+            output: stdout,
+        });
     } catch (err: any) {
-        console.error(`[Encoder] Failed for ${video.filename}:`, err.message);
-        
-        // Mark as ERROR
+        const stdout = stripAnsi(String(err?.stdout ?? ''));
+        const stderr = stripAnsi(String(err?.stderr ?? ''));
+        const message = String(err?.message ?? 'Unknown error').slice(0, 5000);
+        console.error(`[Encoder] Failed for ${video.filename}:`, message);
+
         await prisma.video.update({
             where: { id: videoId },
             data: {
                 status: 'ERROR',
-                encodeError: err.message?.substring(0, 5000) || 'Unknown error',
+                encodeError: message,
             },
+        });
+
+        const details = [
+            stdout ? `--- stdout ---\n${stdout}` : '',
+            stderr ? `--- stderr ---\n${stderr}` : '',
+        ].filter(Boolean).join('\n');
+
+        await recordVideoError({
+            videoId,
+            filename: video.filename,
+            absolutePath: video.absolutePath,
+            libraryId: video.libraryId,
+            libraryName,
+            profileId: profile.id,
+            profileName: profile.name,
+            context: 'ENCODE',
+            message,
+            details,
         });
 
         throw err;
@@ -234,8 +303,11 @@ export async function restoreVideo(videoId: string): Promise<{ originalPath: str
     console.log(`[Restore] Running: docker ${dockerArgs.join(' ')}`);
 
     try {
-        const { stdout: rawStdout } = await execFileAsync('docker', dockerArgs, { timeout: 30 * 60 * 1000 });
-        const stdout = stripAnsi(rawStdout);
+        const { stdout: rawStdout } = await execFileAsync('docker', dockerArgs, {
+            timeout: 30 * 60 * 1000,
+            maxBuffer: 32 * 1024 * 1024,
+        });
+        stripAnsi(rawStdout);
 
         // After restore, get the new file size and update video status
         const stat = await fs.stat(video.absolutePath);
@@ -255,13 +327,30 @@ export async function restoreVideo(videoId: string): Promise<{ originalPath: str
         console.log(`[Restore] Restored ${video.filename}, new size: ${newSize.toString()} bytes`);
         return { originalPath: video.absolutePath, restored: true };
     } catch (err: any) {
-        console.error(`[Restore] Failed for ${video.filename}:`, err.message);
+        const message = `Restore failed: ${String(err?.message ?? 'Unknown error').substring(0, 2000)}`;
+        console.error(`[Restore] Failed for ${video.filename}:`, err?.message);
 
         await prisma.video.update({
             where: { id: videoId },
             data: {
-                encodeError: `Restore failed: ${err.message?.substring(0, 2000) || 'Unknown error'}`,
+                encodeError: message,
             },
+        });
+
+        const details = [
+            stripAnsi(String(err?.stdout ?? '')) ? `--- stdout ---\n${stripAnsi(String(err.stdout))}` : '',
+            stripAnsi(String(err?.stderr ?? '')) ? `--- stderr ---\n${stripAnsi(String(err.stderr))}` : '',
+        ].filter(Boolean).join('\n');
+
+        await recordVideoError({
+            videoId,
+            filename: video.filename,
+            absolutePath: video.absolutePath,
+            libraryId: video.libraryId,
+            libraryName: await getLibraryName(video.libraryId),
+            context: 'RESTORE',
+            message,
+            details,
         });
 
         throw err;

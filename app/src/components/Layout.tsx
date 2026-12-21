@@ -6,7 +6,10 @@ import {
   Menu,
   X,
   Wrench,
-  Activity
+  Activity,
+  ListOrdered,
+  CheckCircle,
+  AlertCircle
 } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { useState } from 'react';
@@ -22,7 +25,10 @@ interface LayoutProps {
 const navItems = [
   { path: '/', label: 'Tableau de bord', icon: Film },
   { path: '/libraries', label: 'Bibliothèques', icon: FolderOpen },
+  { path: '/queue', label: 'À compresser', icon: ListOrdered },
   { path: '/encoding', label: 'Encodage', icon: Activity },
+  { path: '/history', label: 'Historique', icon: CheckCircle },
+  { path: '/errors', label: 'Erreurs', icon: AlertCircle },
   { path: '/profiles', label: 'Profils de compression', icon: Minimize2 },
   { path: '/settings', label: 'Paramètres', icon: Wrench },
 ] as const;
