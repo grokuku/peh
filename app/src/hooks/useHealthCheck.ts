@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { api } from '@/lib/api';
 
 type HealthStatus = 'online' | 'offline' | 'checking';
 
@@ -17,10 +18,8 @@ export function useHealthCheck() {
 
     const check = async () => {
       try {
-        const res = await fetch('/api/health', { signal: AbortSignal.timeout(5000) });
-        if (!cancelled) {
-          setStatus(res.ok ? 'online' : 'offline');
-        }
+        await api.get('/api/health', { timeout: 5000 });
+        if (!cancelled) setStatus('online');
       } catch {
         if (!cancelled) setStatus('offline');
       }

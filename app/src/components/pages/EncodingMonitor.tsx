@@ -15,11 +15,12 @@ import {
   ChevronUp,
   FileText,
   Trash2,
-} from 'lucide-react';
+} from '@/components/icons';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { formatSize } from '@/lib/utils';
+import { api } from '@/lib/api';
 
 interface JobVideo {
   id: string;
@@ -71,11 +72,8 @@ export function EncodingMonitor() {
 
   const fetchJobs = useCallback(async () => {
     try {
-      const res = await fetch('/api/jobs');
-      if (res.ok) {
-        const json = await res.json();
-        setData(json);
-      }
+      const json = await api.get<JobsData>('/api/jobs');
+      setData(json);
     } catch (err) {
       console.error('Failed to fetch jobs:', err);
     } finally {
@@ -104,10 +102,8 @@ export function EncodingMonitor() {
 
   const removeJob = useCallback(async (jobId: string) => {
     try {
-      const res = await fetch(`/api/jobs/${jobId}`, { method: 'DELETE' });
-      if (res.ok) {
-        await fetchJobs();
-      }
+      await api.delete(`/api/jobs/${jobId}`);
+      await fetchJobs();
     } catch (err) {
       console.error('Failed to remove job:', err);
     }
@@ -115,10 +111,8 @@ export function EncodingMonitor() {
 
   const clearFailedJobs = useCallback(async () => {
     try {
-      const res = await fetch('/api/jobs?state=failed&limit=5000', { method: 'DELETE' });
-      if (res.ok) {
-        await fetchJobs();
-      }
+      await api.delete('/api/jobs?state=failed&limit=5000');
+      await fetchJobs();
     } catch (err) {
       console.error('Failed to clear failed jobs:', err);
     }

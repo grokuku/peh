@@ -10,6 +10,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
+      "@holaf": path.resolve(__dirname, "./vendor/holaf"),
     },
   },
 });

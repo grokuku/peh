@@ -11,7 +11,7 @@ import {
   HardDrive,
   Clock,
   Zap
-} from 'lucide-react';
+} from '@/components/icons';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -20,10 +20,11 @@ import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
 import { Checkbox } from '@/components/ui/checkbox';
-import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { FileBrowser } from '@/components/FileBrowser';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { formatSize } from '@/lib/utils';
+import { api } from '@/lib/api';
+import { confirmAction } from '@/lib/modal';
 import type { Library, CompressionProfile, LibraryStats } from '@/types';
 
 interface LibrariesProps {
@@ -105,30 +106,26 @@ export function Libraries({
   const [activeScans, setActiveScans] = useState<Record<string, { state: string; progress: number }>>({});
   // Track locally-requested scans for immediate feedback
   const [requestedScans, setRequestedScans] = useState<Set<string>>(new Set());
-  const [deleteTarget, setDeleteTarget] = useState<Library | null>(null);
   // Clock tick to refresh the "next scan" countdown display
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     const fetchScans = async () => {
       try {
-        const res = await fetch('/api/scans/active', { signal: AbortSignal.timeout(10_000) }); // > 3s poll period: only abort on genuine hangs
-        if (res.ok) {
-          const data: { libraryId: string; state: string; progress: number }[] = await res.json();
-          const map: Record<string, { state: string; progress: number }> = {};
-          for (const s of data) map[s.libraryId] = { state: s.state, progress: s.progress };
-          setActiveScans(map);
+        const data = await api.get<{ libraryId: string; state: string; progress: number }[]>('/api/scans/active', { timeout: 10_000 }); // > 3s poll period: only abort on genuine hangs
+        const map: Record<string, { state: string; progress: number }> = {};
+        for (const s of data) map[s.libraryId] = { state: s.state, progress: s.progress };
+        setActiveScans(map);
 
-          // If a locally-requested scan is no longer in active/waiting,
-          // the scan has completed — remove from requestedScans
-          setRequestedScans(prev => {
-            const stillRunning = new Set<string>();
-            for (const id of prev) {
-              if (map[id]) stillRunning.add(id); // still active
-            }
-            return stillRunning;
-          });
-        }
+        // If a locally-requested scan is no longer in active/waiting,
+        // the scan has completed — remove from requestedScans
+        setRequestedScans(prev => {
+          const stillRunning = new Set<string>();
+          for (const id of prev) {
+            if (map[id]) stillRunning.add(id); // still active
+          }
+          return stillRunning;
+        });
       } catch {}
     };
     fetchScans();
@@ -198,6 +195,17 @@ export function Libraries({
 
   const handleDelete = (id: string) => {
     onDelete(id);
+  };
+
+  const handleDeleteClick = async (library: Library, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const ok = await confirmAction({
+      title: 'Supprimer la bibliothèque',
+      description: `Voulez-vous vraiment supprimer « ${library.name} » ? Les vidéos référencées seront également supprimées de la base de données.`,
+      confirmLabel: 'Supprimer',
+      danger: true,
+    });
+    if (ok) handleDelete(library.id);
   };
 
   const handleScan = (id: string, e: React.MouseEvent) => {
@@ -288,7 +296,7 @@ export function Libraries({
                     <Button 
                       variant="ghost" 
                       size="icon"
-                      onClick={(e) => { e.stopPropagation(); setDeleteTarget(library); }}
+                      onClick={(e) => handleDeleteClick(library, e)}
                       className="text-app-text-muted hover:text-app-error"
                       aria-label="Supprimer"
                       title="Supprimer"
@@ -544,17 +552,6 @@ export function Libraries({
           )}
         </DialogContent>
       </Dialog>
-
-      {/* Delete confirmation dialog */}
-      <ConfirmDialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}
-        title="Supprimer la bibliothèque"
-        description={`Voulez-vous vraiment supprimer « ${deleteTarget?.name} » ? Les vidéos référencées seront également supprimées de la base de données.`}
-        confirmLabel="Supprimer"
-        variant="destructive"
-        onConfirm={() => { if (deleteTarget) handleDelete(deleteTarget.id); }}
-      />
     </div>
   );
 }

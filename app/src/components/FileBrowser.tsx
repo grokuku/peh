@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
-import { Folder, File, ChevronLeft } from 'lucide-react';
+import { Folder, File, ChevronLeft } from '@/components/icons';
 import { Button } from '@/components/ui/button';
+import { api } from '@/lib/api';
 
 interface FileBrowserProps {
   onSelect: (path: string) => void;
@@ -23,9 +24,7 @@ export function FileBrowser({ onSelect, initialPath = '/' }: FileBrowserProps) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/fs/list?path=${encodeURIComponent(targetPath)}`);
-      if (!res.ok) throw new Error('Failed to read directory');
-      const data = await res.json();
+      const data = await api.get<FsItem[]>(`/api/fs/list?path=${encodeURIComponent(targetPath)}`);
       // Sort items: directories first, then alphabetically
       const sortedData = data.sort((a: FsItem, b: FsItem) => {
         if (a.isDirectory === b.isDirectory) return a.name.localeCompare(b.name);

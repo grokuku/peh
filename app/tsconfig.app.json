@@ -12,6 +12,9 @@
     "paths": {
       "@/*": [
         "./src/*"
+      ],
+      "@holaf/*": [
+        "./vendor/holaf/*"
       ]
     },
     /* Bundler mode */

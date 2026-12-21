@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import type { Page } from '@/App';
 import { 
   Film, 
@@ -11,11 +10,12 @@ import {
   Loader2,
   Activity,
   XCircle
-} from 'lucide-react';
+} from '@/components/icons';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { StatusDonut, LibraryBars } from '@/components/Charts';
+import { confirmAction } from '@/lib/modal';
 import type { Library, GlobalStats } from '@/types';
 import { formatSize } from '@/lib/utils';
 
@@ -29,7 +29,6 @@ interface DashboardProps {
 }
 
 export function Dashboard({ libraries, globalStats, isLoading, onEnqueue, onPageChange, onSelectLibrary }: DashboardProps) {
-  const [showEnqueueConfirm, setShowEnqueueConfirm] = useState(false);
   const totalVideos = globalStats.total;
   const totalOriginalSize = globalStats.totalOriginalSize;
   
@@ -42,6 +41,15 @@ export function Dashboard({ libraries, globalStats, isLoading, onEnqueue, onPage
   const spaceSaved = globalStats.totalSpaceSaved;
   const spaceSavedPercent = totalOriginalSize > 0 ? (spaceSaved / totalOriginalSize) * 100 : 0;
   const compressedSize = globalStats.totalCompressedSize;
+
+  const handleEnqueueClick = async () => {
+    const ok = await confirmAction({
+      title: 'Lancer la compression',
+      description: `${pendingVideos} vidéo(s) en attente seront ajoutées à la file d'encodage. Voulez-vous continuer ?`,
+      confirmLabel: 'Lancer',
+    });
+    if (ok) await onEnqueue();
+  };
 
   if (isLoading) {
     return (
@@ -224,7 +232,7 @@ export function Dashboard({ libraries, globalStats, isLoading, onEnqueue, onPage
             <Button 
               className="w-full justify-start gap-2" 
               variant="default"
-              onClick={() => setShowEnqueueConfirm(true)}
+              onClick={handleEnqueueClick}
             >
               <HardDrive className="w-4 h-4" />
               Lancer la compression
@@ -253,6 +261,26 @@ export function Dashboard({ libraries, globalStats, isLoading, onEnqueue, onPage
               <Minimize2 className="w-4 h-4" />
               Configurer les profils
             </Button>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Charts — brique holaf charts */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <Card className="bg-app-surface border-app-border">
+          <CardHeader>
+            <CardTitle className="text-app-text">Répartition des vidéos</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <StatusDonut stats={globalStats} />
+          </CardContent>
+        </Card>
+        <Card className="bg-app-surface border-app-border">
+          <CardHeader>
+            <CardTitle className="text-app-text">Vidéos par bibliothèque</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <LibraryBars libraries={libraries} />
           </CardContent>
         </Card>
       </div>
@@ -299,15 +327,6 @@ export function Dashboard({ libraries, globalStats, isLoading, onEnqueue, onPage
         </CardContent>
       </Card>
 
-      {/* Enqueue confirmation */}
-      <ConfirmDialog
-        open={showEnqueueConfirm}
-        onOpenChange={setShowEnqueueConfirm}
-        title="Lancer la compression"
-        description={`${pendingVideos} vidéo(s) en attente seront ajoutées à la file d'encodage. Voulez-vous continuer ?`}
-        confirmLabel="Lancer"
-        onConfirm={onEnqueue}
-      />
     </div>
   );
 }

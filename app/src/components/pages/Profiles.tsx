@@ -11,7 +11,7 @@ import {
   X,
   ChevronDown,
   ChevronUp
-} from 'lucide-react';
+} from '@/components/icons';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -19,9 +19,9 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
-import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import type { CompressionProfile } from '@/types';
 import { emptyDefault } from '@/hooks/useAppState';
+import { confirmAction } from '@/lib/modal';
 
 interface ProfilesProps {
   profiles: CompressionProfile[];
@@ -52,7 +52,6 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
   const [expandedProfile, setExpandedProfile] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<CompressionProfile | null>(null);
 
   const handleAdd = () => {
     setEditingProfile(null);
@@ -112,6 +111,16 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
     } catch (err) {
       // Error will be shown via toast
     }
+  };
+
+  const handleDeleteClick = async (profile: CompressionProfile) => {
+    const ok = await confirmAction({
+      title: 'Supprimer le profil',
+      description: `Voulez-vous vraiment supprimer le profil « ${profile.name} » ? Les bibliothèques qui l'utilisent ne seront plus associées à ce profil.`,
+      confirmLabel: 'Supprimer',
+      danger: true,
+    });
+    if (ok) handleDelete(profile.id);
   };
 
   const formatDuration = (seconds?: number | null) => {
@@ -187,7 +196,7 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
                     <Button 
                       variant="ghost" 
                       size="icon"
-                      onClick={() => setDeleteTarget(profile)}
+                      onClick={() => handleDeleteClick(profile)}
                       className="text-app-text-muted hover:text-app-error"
                       aria-label="Supprimer le profil"
                       title="Supprimer"
@@ -698,17 +707,6 @@ export function Profiles({ profiles, onAdd, onUpdate, onDelete }: ProfilesProps)
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      {/* Delete confirmation dialog */}
-      <ConfirmDialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}
-        title="Supprimer le profil"
-        description={`Voulez-vous vraiment supprimer le profil « ${deleteTarget?.name} » ? Les bibliothèques qui l'utilisent ne seront plus associées à ce profil.`}
-        confirmLabel="Supprimer"
-        variant="destructive"
-        onConfirm={() => { if (deleteTarget) handleDelete(deleteTarget.id); }}
-      />
     </div>
   );
 }

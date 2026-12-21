@@ -1,4 +1,3 @@
-import { Toaster } from 'sonner';
 import { BrowserRouter, Routes, Route, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { Layout } from '@/components/Layout';
 import { Dashboard } from '@/components/pages/Dashboard';
@@ -99,7 +98,6 @@ function AppRoutes() {
 
   return (
     <Layout>
-      <Toaster richColors position="top-right" />
       <Routes>
         <Route 
           path="/" 

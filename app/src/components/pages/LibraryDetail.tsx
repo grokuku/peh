@@ -4,21 +4,20 @@ import {
   Loader2, Ban, Play, Search, Filter, MoreHorizontal,
   ArrowUpDown, ArrowUp, ArrowDown, ChevronLeft, ChevronRight,
   RotateCcw, Undo2, Trash2, RefreshCw, Home, Zap
-} from 'lucide-react';
+} from '@/components/icons';
 import { Card, CardContent } from '@/components/ui/card';
-import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatSize } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Link } from 'react-router-dom';
-import { ConfirmDialog } from '@/components/ui/confirm-dialog';
-import { toast } from 'sonner';
+import { api } from '@/lib/api';
+import { toast } from '@/lib/toast';
+import { confirmAction, promptAction } from '@/lib/modal';
 import type { Library, CompressionProfile } from '@/types';
 
 interface LibraryDetailProps {
@@ -77,28 +76,30 @@ export function LibraryDetail({
 
   // Selection State
   const [selectedVideos, setSelectedVideos] = useState<Set<string>>(new Set());
-  const [isBypassDialogOpen, setIsBypassDialogOpen] = useState(false);
-  const [bypassReason, setBypassReason] = useState('');
-  const [deleteLibraryTarget, setDeleteLibraryTarget] = useState(false);
-  const [deleteVideoTarget, setDeleteVideoTarget] = useState<string | null>(null);
   // Scan progress tracking
   const [scanRequested, setScanRequested] = useState(false);
   const [scanProgress, setScanProgress] = useState<{ state: string; progress: number } | null>(null);
 
   const fetchStats = useCallback(async () => {
     try {
-      const res = await fetch(`/api/libraries/${library.id}/stats`);
-      if (res.ok) {
-        const data = await res.json();
-        setStats({
-          total: data.total,
-          pending: data.SHOULD_COMPRESS + data.UNTESTED + data.FORCE_COMPRESS,
-          compressed: data.SIZE_OK || 0,
-          bypassed: data.BYPASSED,
-          compressing: data.COMPRESSING,
-          totalSize: data.totalSize
-        });
-      }
+      const data = await api.get<{
+        total: number;
+        SHOULD_COMPRESS: number;
+        UNTESTED: number;
+        FORCE_COMPRESS: number;
+        SIZE_OK: number;
+        BYPASSED: number;
+        COMPRESSING: number;
+        totalSize: number;
+      }>(`/api/libraries/${library.id}/stats`);
+      setStats({
+        total: data.total,
+        pending: data.SHOULD_COMPRESS + data.UNTESTED + data.FORCE_COMPRESS,
+        compressed: data.SIZE_OK || 0,
+        bypassed: data.BYPASSED,
+        compressing: data.COMPRESSING,
+        totalSize: data.totalSize
+      });
     } catch (e) {
       console.error('Failed to fetch stats', e);
     }
@@ -119,13 +120,14 @@ export function LibraryDetail({
         ...(compressedFilter !== 'all' && { isCompressed: compressedFilter })
       });
       
-      const res = await fetch(`/api/libraries/${library.id}/videos?${queryParams}`);
-      if (res.ok) {
-        const data = await res.json();
-        setServerVideos(data.data);
-        setTotalVideos(data.total);
-        setTotalPages(data.totalPages);
-      }
+      const data = await api.get<{
+        data: typeof serverVideos;
+        total: number;
+        totalPages: number;
+      }>(`/api/libraries/${library.id}/videos?${queryParams}`);
+      setServerVideos(data.data);
+      setTotalVideos(data.total);
+      setTotalPages(data.totalPages);
     } catch (e) {
       console.error('Failed to fetch videos', e);
     } finally {
@@ -152,20 +154,17 @@ export function LibraryDetail({
     if (!scanRequested && !scanProgress) return;
     const checkScan = async () => {
       try {
-        const res = await fetch('/api/scans/active');
-        if (res.ok) {
-          const data: { libraryId: string; state: string; progress: number }[] = await res.json();
-          const found = data.find(s => s.libraryId === library.id);
-          if (found) {
-            setScanProgress(found);
-          } else if (scanRequested) {
-            // Scan was requested but no longer active = completed
-            setScanRequested(false);
-            setScanProgress(null);
-            // Refresh data after scan completes
-            fetchStats();
-            fetchVideos();
-          }
+        const data = await api.get<{ libraryId: string; state: string; progress: number }[]>('/api/scans/active');
+        const found = data.find(s => s.libraryId === library.id);
+        if (found) {
+          setScanProgress(found);
+        } else if (scanRequested) {
+          // Scan was requested but no longer active = completed
+          setScanRequested(false);
+          setScanProgress(null);
+          // Refresh data after scan completes
+          fetchStats();
+          fetchVideos();
         }
       } catch {}
     };
@@ -265,16 +264,47 @@ export function LibraryDetail({
 
   const matchLibrary = async () => {
     try {
-      const res = await fetch(`/api/libraries/${library.id}/match`, { method: 'POST' });
-      if (res.ok) {
-        toast.success('Re-calcul des profils terminé');
-        await Promise.all([fetchVideos(), fetchStats()]);
-      } else {
-        toast.error('Erreur lors du re-calcul des profils');
-      }
-    } catch {
-      toast.error('Erreur réseau');
+      await api.post(`/api/libraries/${library.id}/match`);
+      toast.success('Re-calcul des profils terminé');
+      await Promise.all([fetchVideos(), fetchStats()]);
+    } catch (err) {
+      toast.error(err instanceof Error && err.message ? err.message : 'Erreur lors du re-calcul des profils');
     }
+  };
+
+  const handleBypassClick = async () => {
+    const reason = await promptAction(
+      `Exclure ${selectedVideos.size} vidéo(s)`,
+      'Raison (optionnelle)',
+      { placeholder: 'ex: Qualité déjà optimale', okText: 'Exclure' },
+    );
+    if (reason === null) return; // annulé
+    await handleActionAndRefresh(async () => {
+      await onSetOverrideBulk([...selectedVideos], 'BYPASSED', reason || undefined);
+      setSelectedVideos(new Set());
+    });
+  };
+
+  const handleDeleteLibraryClick = async () => {
+    const ok = await confirmAction({
+      title: 'Supprimer la bibliothèque',
+      description: `Voulez-vous vraiment supprimer « ${library.name} » ? Les vidéos référencées seront également supprimées de la base de données.`,
+      confirmLabel: 'Supprimer',
+      danger: true,
+    });
+    if (!ok) return;
+    onDeleteLibrary(library.id);
+    onBack();
+  };
+
+  const handleDeleteVideoClick = async (videoId: string) => {
+    const ok = await confirmAction({
+      title: 'Supprimer la vidéo',
+      description: 'Voulez-vous vraiment supprimer cette vidéo de la base de données ? Le fichier sur le disque ne sera pas affecté.',
+      confirmLabel: 'Supprimer',
+      danger: true,
+    });
+    if (ok) await handleActionAndRefresh(() => onDeleteVideo(videoId));
   };
 
   return (
@@ -326,7 +356,7 @@ export function LibraryDetail({
         <Button 
           variant="outline" 
           size="icon" 
-          onClick={() => setDeleteLibraryTarget(true)}
+          onClick={handleDeleteLibraryClick}
           className="text-app-error hover:text-app-error/80"
           title="Supprimer" 
           aria-label="Supprimer la bibliothèque"
@@ -425,7 +455,7 @@ export function LibraryDetail({
         {selectedVideos.size > 0 && (
           <div className="flex items-center gap-2">
             <span className="text-sm text-app-text-muted mr-2">{selectedVideos.size} sélectionnée(s)</span>
-            <Button variant="outline" size="sm" onClick={() => setIsBypassDialogOpen(true)} className="gap-2 h-9">
+            <Button variant="outline" size="sm" onClick={handleBypassClick} className="gap-2 h-9">
               <Ban className="w-4 h-4" /> Exclure
             </Button>
             <Button variant="outline" size="sm" onClick={() => handleActionAndRefresh(() => onSetOverrideBulk([...selectedVideos], 'FORCE_COMPRESS').then(() => setSelectedVideos(new Set())))} className="gap-2 h-9">
@@ -547,7 +577,7 @@ export function LibraryDetail({
                             )}
                             <DropdownMenuSeparator />
                             <DropdownMenuItem 
-                              onClick={() => setDeleteVideoTarget(video.id)}
+                              onClick={() => handleDeleteVideoClick(video.id)}
                               className="text-app-error focus:text-app-error/80"
                             >
                               <Trash2 className="w-4 h-4 mr-2" /> Supprimer
@@ -579,51 +609,6 @@ export function LibraryDetail({
           </div>
         </CardContent>
       </Card>
-
-      {/* Dialogue Exclusion */}
-      <Dialog open={isBypassDialogOpen} onOpenChange={setIsBypassDialogOpen}>
-        <DialogContent className="bg-app-surface border-app-border">
-          <DialogHeader><DialogTitle className="text-app-text">Exclure {selectedVideos.size} vidéo(s)</DialogTitle></DialogHeader>
-          <div className="py-4">
-            <Label htmlFor="bypass-reason">Raison (optionnelle)</Label>
-            <Input
-              id="bypass-reason"
-              value={bypassReason}
-              onChange={(e) => setBypassReason(e.target.value)}
-              placeholder="ex: Qualité déjà optimale"
-              className="bg-muted border-app-border-light mt-2"
-            />
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setIsBypassDialogOpen(false)}>Annuler</Button>
-            <Button onClick={() => handleActionAndRefresh(async () => { await onSetOverrideBulk([...selectedVideos], 'BYPASSED', bypassReason || undefined); setIsBypassDialogOpen(false); setSelectedVideos(new Set()); setBypassReason(''); })} variant="secondary">
-              <Ban className="w-4 h-4 mr-2" /> Confirmer
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Delete library confirmation */}
-      <ConfirmDialog
-        open={deleteLibraryTarget}
-        onOpenChange={setDeleteLibraryTarget}
-        title="Supprimer la bibliothèque"
-        description={`Voulez-vous vraiment supprimer « ${library.name} » ? Les vidéos référencées seront également supprimées de la base de données.`}
-        confirmLabel="Supprimer"
-        variant="destructive"
-        onConfirm={() => { onDeleteLibrary(library.id); onBack(); }}
-      />
-
-      {/* Delete video confirmation */}
-      <ConfirmDialog
-        open={deleteVideoTarget !== null}
-        onOpenChange={(open) => { if (!open) setDeleteVideoTarget(null); }}
-        title="Supprimer la vidéo"
-        description="Voulez-vous vraiment supprimer cette vidéo de la base de données ? Le fichier sur le disque ne sera pas affecté."
-        confirmLabel="Supprimer"
-        variant="destructive"
-        onConfirm={() => { if (deleteVideoTarget) handleActionAndRefresh(() => onDeleteVideo(deleteVideoTarget)); }}
-      />
     </div>
   );
 }

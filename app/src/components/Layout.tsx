@@ -7,12 +7,13 @@ import {
   X,
   Wrench,
   Activity
-} from 'lucide-react';
+} from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useHealthCheck } from '@/hooks/useHealthCheck';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
+import { AmbientBackground } from '@/components/AmbientBackground';
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -138,9 +139,10 @@ export function Layout({ children }: LayoutProps) {
       </aside>
 
       {/* Main Content */}
-      <main className="flex-1 flex flex-col min-w-0 min-h-0">
+      <main className="flex-1 flex flex-col min-w-0 min-h-0 relative overflow-hidden">
+        <AmbientBackground />
         {/* Top Bar */}
-        <header className="h-16 bg-app-surface/50 border-b border-app-border flex items-center justify-between px-6">
+        <header className="relative z-10 h-16 bg-app-surface/50 border-b border-app-border flex items-center justify-between px-6">
           <h1 className="text-xl font-semibold text-app-text">
             {getPageTitle(location.pathname)}
           </h1>
@@ -157,7 +159,7 @@ export function Layout({ children }: LayoutProps) {
         </header>
 
         {/* Page Content */}
-        <div className="flex-1 overflow-auto p-6">
+        <div className="relative z-10 flex-1 overflow-auto p-6">
           {children}
         </div>
       </main>

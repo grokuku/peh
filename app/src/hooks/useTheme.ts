@@ -1,19 +1,30 @@
 import { useState, useEffect, useCallback } from 'react';
-import { THEMES, DEFAULT_THEME, type ThemeDefinition } from '@/themes';
+import {
+  THEMES,
+  DEFAULT_THEME,
+  LEGACY_THEME_MIGRATIONS,
+} from '@/themes';
+import { applyHolafTheme } from '@/lib/holafTheme';
 
 const STORAGE_KEY = 'peh-theme';
 
-function applyTheme(theme: ThemeDefinition) {
-  const root = document.documentElement;
-  for (const [key, value] of Object.entries(theme.colors)) {
-    root.style.setProperty(key, value);
-  }
-  root.setAttribute('data-theme', theme.name);
+// Toutes les instances de useTheme() partagent le même thème : un changement
+// dans le ThemeSwitcher est répercuté sur les charts, le fond ambient, etc.
+const listeners = new Set<(name: string) => void>();
+
+function migrateThemeName(name: string): string {
+  if (THEMES.some(t => t.name === name)) return name;
+  if (LEGACY_THEME_MIGRATIONS[name]) return LEGACY_THEME_MIGRATIONS[name];
+  return DEFAULT_THEME;
 }
 
 function getStoredTheme(): string {
   try {
-    return localStorage.getItem(STORAGE_KEY) || DEFAULT_THEME;
+    const stored = localStorage.getItem(STORAGE_KEY);
+    if (!stored) return DEFAULT_THEME;
+    const migrated = migrateThemeName(stored);
+    if (migrated !== stored) localStorage.setItem(STORAGE_KEY, migrated);
+    return migrated;
   } catch {
     return DEFAULT_THEME;
   }
@@ -23,17 +34,25 @@ export function useTheme() {
   const [currentTheme, setCurrentTheme] = useState<string>(getStoredTheme);
 
   useEffect(() => {
+    const listener = (name: string) => setCurrentTheme(name);
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }, []);
+
+  useEffect(() => {
     const theme = THEMES.find(t => t.name === currentTheme) || THEMES[0];
-    applyTheme(theme);
+    applyHolafTheme(theme);
   }, [currentTheme]);
 
   const setTheme = useCallback((name: string) => {
-    setCurrentTheme(name);
     try {
       localStorage.setItem(STORAGE_KEY, name);
     } catch {
       // ignore
     }
+    listeners.forEach((listener) => listener(name));
   }, []);
 
   const theme = THEMES.find(t => t.name === currentTheme) || THEMES[0];

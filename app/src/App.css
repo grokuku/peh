@@ -1,5 +1,18 @@
 /* Styles spécifiques à Pouille Encoder Helper (PEH) */
 
+/* Briques holaf — pont de thème vers les variables PEH (HSL) */
+.holaf-chart-host {
+  --hc-text: hsl(var(--app-text-secondary));
+  --hc-text-muted: hsl(var(--app-text-muted));
+  --hc-border: hsl(var(--app-border-light));
+  --hc-focus-ring: hsl(var(--primary));
+  --hc-tooltip-bg: hsl(var(--app-surface-hover));
+  --hc-tooltip-border: hsl(var(--app-border-light));
+  --hc-tooltip-text: hsl(var(--app-text));
+  --hc-tooltip-label: hsl(var(--app-text));
+  --hc-tooltip-name: hsl(var(--app-text-muted));
+}
+
 /* Scrollbar personnalisée */
 ::-webkit-scrollbar {
   width: 8px;

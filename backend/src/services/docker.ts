@@ -36,7 +36,7 @@ export function buildEncodeArgs(videoPath: string, profile: {
     backupDir?: string | null;
     tmpDir?: string | null;
     forceEncode?: boolean;
-}): string[] {
+}, forceEncodeOverride = false): string[] {
     const args: string[] = [];
 
     // Mode
@@ -77,7 +77,7 @@ export function buildEncodeArgs(videoPath: string, profile: {
     if (profile.noBackup) args.push('--no-backup');
     if (profile.backupDir) args.push('--backup-dir', profile.backupDir);
     if (profile.tmpDir) args.push('--tmp', profile.tmpDir);
-    if (profile.forceEncode) args.push('--force-encode');
+    if (profile.forceEncode || forceEncodeOverride) args.push('--force-encode');
 
     // Video path as final argument
     args.push(videoPath);
@@ -171,7 +171,7 @@ export async function executeEncodeJob(videoId: string): Promise<void> {
     });
 
     // Step 4: Build and execute the command using execFile (injection-safe)
-    const encodeArgs = buildEncodeArgs(video.absolutePath, profile);
+    const encodeArgs = buildEncodeArgs(video.absolutePath, profile, video.compressedSizeBytes != null);
     // -t allocates pseudo-TTY for tput/stty
     // TERM=xterm provides full terminal capabilities (civis, cnorm, etc.)
     const dockerArgs = ['exec', '-t', '-e', 'TERM=xterm', POUILLE_CONTAINER, ...encodeArgs];
