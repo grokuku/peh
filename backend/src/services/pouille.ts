@@ -141,6 +141,8 @@ export interface PouilleMetadata {
 export interface PouilleDryRun {
     fatalError?: string;
     alreadyEncoded: boolean;
+    /** encoded = Encoded on…, remuxed = Remuxed on… */
+    processedKind?: 'encoded' | 'remuxed';
     encodedOn?: string;
     fromBytes?: bigint;
     toBytes?: bigint;
@@ -224,10 +226,14 @@ export function parseDryRun(stdout: string): PouilleDryRun {
     if (preparing) {
         result.fromBytes = parseSizeMatch(preparing, 'From');
         result.toBytes = parseSizeMatch(preparing, 'To');
-        const encodedOnMatch = preparing.match(/^Encoded on:\s*(.+)$/m);
-        if (encodedOnMatch) {
+        // Fichier déjà traité par Pouille : soit encodé (`Encoded on:`), soit
+        // seulement remuxé (`Remuxed on:` — cas d'un remux seul ou d'un
+        // fallback après échec de filtre/ratio).
+        const processedOnMatch = preparing.match(/^(?:Encoded|Remuxed) on:\s*(.+)$/m);
+        if (processedOnMatch) {
             result.alreadyEncoded = true;
-            result.encodedOn = encodedOnMatch[1].trim();
+            result.encodedOn = processedOnMatch[1].trim();
+            result.processedKind = processedOnMatch[0].trim().toLowerCase().startsWith('remuxed') ? 'remuxed' : 'encoded';
         }
     }
 
