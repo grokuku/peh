@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, Fragment } from 'react';
+import { useState, useEffect, useCallback, useRef, Fragment } from 'react';
 import {
   Activity,
   Loader2,
@@ -62,6 +62,99 @@ interface JobsData {
 }
 
 const POLL_INTERVAL = 5000; // 5 seconds
+
+/**
+ * Sortie d'encodage d'une vidéo : flux SSE en direct quand le job est actif,
+ * sinon dernière sortie stockée en base.
+ */
+function LiveEncodeOutput({
+  videoId,
+  active,
+  fallback,
+  encodeError,
+  failedReason,
+}: {
+  videoId: string;
+  active: boolean;
+  fallback: string | null;
+  encodeError: string | null;
+  failedReason: string | null;
+}) {
+  const [liveText, setLiveText] = useState('');
+  const [statusLine, setStatusLine] = useState('');
+  const [connected, setConnected] = useState(false);
+  const [ended, setEnded] = useState(false);
+  const preRef = useRef<HTMLPreElement | null>(null);
+
+  useEffect(() => {
+    if (!active) return;
+    setLiveText('');
+    setStatusLine('');
+    setConnected(false);
+    setEnded(false);
+    const es = new EventSource(`/api/encode/${encodeURIComponent(videoId)}/stream`);
+    es.onopen = () => setConnected(true);
+    es.addEventListener('log', (ev) => {
+      try {
+        const chunk = JSON.parse((ev as MessageEvent).data);
+        if (typeof chunk === 'string') {
+          setLiveText((prev) => (prev + chunk).slice(-120000));
+        }
+      } catch { /* ignore */ }
+    });
+    es.addEventListener('status', (ev) => {
+      try {
+        const s = JSON.parse((ev as MessageEvent).data);
+        if (typeof s === 'string') setStatusLine(s);
+      } catch { /* ignore */ }
+    });
+    es.addEventListener('done', () => {
+      setEnded(true);
+      setConnected(false);
+      es.close();
+    });
+    es.onerror = () => setConnected(false);
+    return () => { es.close(); };
+  }, [videoId, active]);
+
+  useEffect(() => {
+    const pre = preRef.current;
+    if (pre) pre.scrollTop = pre.scrollHeight;
+  }, [liveText, statusLine, active]);
+
+  const displayed = active ? liveText : (fallback || liveText);
+  const withStatus = active && statusLine
+    ? (displayed ? displayed + (displayed.endsWith('\n') ? '' : '\n') + statusLine : statusLine)
+    : displayed;
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-2 text-sm font-medium text-app-text-secondary">
+        <FileText className="w-4 h-4" />
+        {active ? 'Sortie en direct' : "Dernière sortie d'encodage"}
+        {active && (
+          <span className={`text-[10px] px-1.5 py-0.5 rounded border ${connected ? 'text-app-success border-app-success/30 bg-app-success/10' : 'text-app-warning border-app-warning/30 bg-app-warning/10'}`}>
+            {connected ? '● en direct' : 'connexion…'}
+          </span>
+        )}
+        {active && ended && <span className="text-[10px] text-app-text-faint">terminé</span>}
+      </div>
+      {encodeError && (
+        <div className="bg-app-error/10 border border-app-error/20 rounded p-2 text-xs text-app-error/80 font-mono whitespace-pre-wrap">
+          {encodeError}
+        </div>
+      )}
+      {failedReason && (
+        <div className="bg-app-error/10 border border-app-error/20 rounded p-2 text-xs text-app-error/80 font-mono whitespace-pre-wrap">
+          {failedReason}
+        </div>
+      )}
+      <pre ref={preRef} className="bg-app-surface border border-app-border-light rounded p-2 text-xs text-app-text-secondary font-mono whitespace-pre-wrap max-h-72 overflow-y-auto">
+        {withStatus || (active ? (connected ? 'En attente de sortie…' : 'Connexion au flux de sortie…') : 'Aucune sortie enregistrée.')}
+      </pre>
+    </div>
+  );
+}
 
 export function EncodingMonitor() {
   const [data, setData] = useState<JobsData | null>(null);
@@ -268,7 +361,9 @@ export function EncodingMonitor() {
                 </tr>
               </thead>
               <tbody>
-                {filteredJobs.map((job) => (
+                {filteredJobs.map((job) => {
+                  const hasDetails = job.state === 'active' || !!(job.video?.lastEncodeOutput || job.video?.encodeError || job.failedReason);
+                  return (
                   <Fragment key={job.jobId}>
                     <tr
                       className="border-b border-app-border/50 hover:bg-muted/30 transition-colors cursor-pointer"
@@ -276,7 +371,7 @@ export function EncodingMonitor() {
                     >
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-2">
-                          {(job.video?.lastEncodeOutput || job.video?.encodeError || job.failedReason) ? (
+                          {hasDetails ? (
                             <div className="text-app-text-muted">
                               {expandedJob === job.jobId ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                             </div>
@@ -325,35 +420,22 @@ export function EncodingMonitor() {
                         )}
                       </td>
                     </tr>
-                    {(expandedJob === job.jobId && (job.video?.lastEncodeOutput || job.video?.encodeError || job.failedReason)) && (
+                    {expandedJob === job.jobId && hasDetails && (
                       <tr key={`${job.jobId}-detail`} className="bg-muted/30">
                         <td colSpan={7} className="px-4 py-3">
-                          <div className="space-y-2">
-                            <div className="flex items-center gap-2 text-sm font-medium text-app-text-secondary">
-                              <FileText className="w-4 h-4" />
-                              Détails de l'encodage
-                            </div>
-                            {job.video?.encodeError && (
-                              <div className="bg-app-error/10 border border-app-error/20 rounded p-2 text-xs text-app-error/80 font-mono whitespace-pre-wrap">
-                                {job.video.encodeError}
-                              </div>
-                            )}
-                            {job.failedReason && (
-                              <div className="bg-app-error/10 border border-app-error/20 rounded p-2 text-xs text-app-error/80 font-mono whitespace-pre-wrap">
-                                {job.failedReason}
-                              </div>
-                            )}
-                            {job.video?.lastEncodeOutput && (
-                              <div className="bg-app-surface border border-app-border-light rounded p-2 text-xs text-app-text-secondary font-mono whitespace-pre-wrap max-h-48 overflow-y-auto">
-                                {job.video.lastEncodeOutput}
-                              </div>
-                            )}
-                          </div>
+                          <LiveEncodeOutput
+                            videoId={job.videoId}
+                            active={job.state === 'active'}
+                            fallback={job.video?.lastEncodeOutput ?? null}
+                            encodeError={job.video?.encodeError ?? null}
+                            failedReason={job.failedReason ?? null}
+                          />
                         </td>
                       </tr>
                     )}
                   </Fragment>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

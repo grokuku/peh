@@ -7,6 +7,7 @@ import { prisma } from './config/prisma';
 import { setEncodeConcurrency, setEncodeRateLimit, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue, scanQueue, repairQueue, getQueueStatus, isEncodeJobActive, getEncodeJobState, checkScheduleWindow, reorderWaitingEncodeJobs, isEncodeSort, encodeSortOrderBy, getEncodeSort, setGlobalPaused } from './queue/engine';
 import { restoreVideo } from './services/docker';
 import { refreshLibraryWatcher, stopLibraryWatcher, syncWatchers } from './services/watcher';
+import { getEncodeLogSnapshot, subscribeEncodeLog } from './services/encodeLog';
 
 import './queue/worker';
 import './queue/repair';
@@ -1251,6 +1252,56 @@ app.post('/api/videos/:id/override', async (req, res) => {
         console.error(`Error overriding video ${id}:`, err);
         res.status(500).json({ error: 'Failed to override video status' });
     }
+});
+
+// --- Live encode output (Server-Sent Events) ---
+app.get('/api/encode/:videoId/stream', (req, res) => {
+    const { videoId } = req.params;
+    const snap = getEncodeLogSnapshot(videoId);
+    if (!snap) {
+        res.status(404).json({ error: 'Aucun log en direct pour cette vidéo' });
+        return;
+    }
+
+    res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+    });
+    res.write(': connected\n\n');
+
+    if (snap.text) {
+        res.write(`event: log\ndata: ${JSON.stringify(snap.text)}\n\n`);
+    }
+    if (snap.done) {
+        res.write(`event: done\ndata: ${JSON.stringify({ status: snap.status })}\n\n`);
+        res.end();
+        return;
+    }
+
+    let closed = false;
+    const unsubscribe = subscribeEncodeLog(videoId, (ev) => {
+        if (closed) return;
+        if (ev.type === 'log') {
+            res.write(`event: log\ndata: ${JSON.stringify(ev.text)}\n\n`);
+        } else if (ev.type === 'status') {
+            res.write(`event: status\ndata: ${JSON.stringify(ev.text)}\n\n`);
+        } else if (ev.type === 'done') {
+            res.write(`event: done\ndata: ${JSON.stringify({ status: ev.status })}\n\n`);
+            res.end();
+        }
+    });
+
+    const heartbeat = setInterval(() => {
+        if (!closed) res.write(': ping\n\n');
+    }, 15000);
+
+    req.on('close', () => {
+        closed = true;
+        clearInterval(heartbeat);
+        unsubscribe();
+    });
 });
 
 // --- Encode queue management ---

@@ -1,9 +1,10 @@
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import fs from 'fs/promises';
 import { prisma } from '../config/prisma';
 import { recordCompression, recordVideoError } from './history';
 import { cleanPouilleOutput } from './pouille';
+import { beginEncodeLog, appendEncodeLog, finishEncodeLog } from './encodeLog';
 
 const execFileAsync = promisify(execFile);
 
@@ -165,6 +166,74 @@ async function preFlightCheck(videoId: string): Promise<{ currentSize: bigint; v
  * 6. On failure: set ERROR, record error history
  */
 export async function executeEncodeJob(videoId: string): Promise<void> {
+    try {
+        await executeEncodeJobInner(videoId);
+        finishEncodeLog(videoId, 'done');
+    } catch (err) {
+        finishEncodeLog(videoId, 'error');
+        throw err;
+    }
+}
+
+/**
+ * Lance la commande docker en flux continu : stdout/stderr sont poussés au hub
+ * de logs (SSE) au fur et à mesure, tout en les accumulant pour l'historique.
+ */
+function runDockerStreaming(
+    dockerArgs: string[],
+    videoId: string,
+    timeoutMs: number,
+): Promise<{ stdout: string; stderr: string }> {
+    beginEncodeLog(videoId);
+    return new Promise((resolve, reject) => {
+        const child = spawn('docker', dockerArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
+        let stdout = '';
+        let stderr = '';
+        let timedOut = false;
+        const MAX_BUF = 32 * 1024 * 1024;
+
+        const timer = setTimeout(() => {
+            timedOut = true;
+            try { child.kill('SIGTERM'); } catch { /* ignore */ }
+            setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* ignore */ } }, 5000);
+        }, timeoutMs);
+
+        child.stdout?.on('data', (chunk: Buffer) => {
+            const s = chunk.toString('utf8');
+            if (stdout.length < MAX_BUF) stdout += s;
+            appendEncodeLog(videoId, s);
+        });
+        child.stderr?.on('data', (chunk: Buffer) => {
+            const s = chunk.toString('utf8');
+            if (stderr.length < MAX_BUF) stderr += s;
+            appendEncodeLog(videoId, s);
+        });
+        child.on('error', (err) => {
+            clearTimeout(timer);
+            reject(err);
+        });
+        child.on('close', (code, signal) => {
+            clearTimeout(timer);
+            if (timedOut) {
+                const e: any = new Error(`Command timed out after ${timeoutMs} ms`);
+                e.stdout = stdout;
+                e.stderr = stderr;
+                e.code = 124;
+                reject(e);
+            } else if (code === 0) {
+                resolve({ stdout, stderr });
+            } else {
+                const e: any = new Error(`docker exited with code ${code ?? signal}`);
+                e.stdout = stdout;
+                e.stderr = stderr;
+                e.code = code;
+                reject(e);
+            }
+        });
+    });
+}
+
+async function executeEncodeJobInner(videoId: string): Promise<void> {
     const { video } = await preFlightCheck(videoId);
     const startedAt = new Date();
 
@@ -192,10 +261,7 @@ export async function executeEncodeJob(videoId: string): Promise<void> {
     console.log(`[Encoder] Running: docker ${dockerArgs.join(' ')}`);
 
     try {
-        const { stdout: rawStdout, stderr: rawStderr } = await execFileAsync('docker', dockerArgs, {
-            timeout: 24 * 60 * 60 * 1000,
-            maxBuffer: 32 * 1024 * 1024,
-        });
+        const { stdout: rawStdout, stderr: rawStderr } = await runDockerStreaming(dockerArgs, videoId, 24 * 60 * 60 * 1000);
         const stdout = stripAnsi(rawStdout);
         const stderr = stripAnsi(rawStderr);
         const summaryOutput = cleanPouilleOutput(rawStdout, 12000);
