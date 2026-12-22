@@ -26,6 +26,16 @@ export const scanQueue = new Queue('library-scan', {
     },
 });
 
+// Queue de réparation des fichiers (mkvmerge) — jobs longs, sérialisés.
+export const repairQueue = new Queue('repair', {
+    connection: redisConnection,
+    defaultJobOptions: {
+        removeOnComplete: { count: 100 },
+        removeOnFail: { age: 86400, count: 200 },
+        attempts: 1,
+    },
+});
+
 verifyRedisConnection().catch(() => {});
 
 async function verifyRedisConnection() {
@@ -104,6 +114,12 @@ async function syncQueuePauseState(): Promise<void> {
         else await scanQueue.resume();
     } catch (err) {
         console.error('[Engine] Failed to sync scan queue pause state:', err);
+    }
+    try {
+        if (pausedByUser) await repairQueue.pause();
+        else await repairQueue.resume();
+    } catch (err) {
+        console.error('[Engine] Failed to sync repair queue pause state:', err);
     }
 }
 

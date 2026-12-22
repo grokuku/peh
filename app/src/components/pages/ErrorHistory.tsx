@@ -32,6 +32,7 @@ const CONTEXT_BADGES: Record<string, string> = {
   ENCODE: 'bg-app-error/20 text-app-error border-app-error/30',
   RESTORE: 'bg-app-purple/20 text-app-purple border-app-purple/30',
   MATCH: 'bg-primary/20 text-primary border-primary/30',
+  INTEGRITY: 'bg-app-error/20 text-app-error border-app-error/30',
 };
 
 const CONTEXT_LABELS: Record<string, string> = {
@@ -39,6 +40,7 @@ const CONTEXT_LABELS: Record<string, string> = {
   ENCODE: 'Encodage',
   RESTORE: 'Restauration',
   MATCH: 'Matching',
+  INTEGRITY: 'Intégrité',
 };
 
 function formatDate(iso: string): string {
@@ -116,6 +118,7 @@ export function ErrorHistory() {
             <option value="ENCODE">Encodage</option>
             <option value="RESTORE">Restauration</option>
             <option value="MATCH">Matching</option>
+            <option value="INTEGRITY">Intégrité</option>
           </select>
           {selection.selectedCount > 0 && (
             <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={selection.clearSelection}>

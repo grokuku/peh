@@ -10,6 +10,7 @@ import { ToCompress } from '@/components/pages/ToCompress';
 import { CompressionHistory } from '@/components/pages/CompressionHistory';
 import { ErrorHistory } from '@/components/pages/ErrorHistory';
 import { GlobalSearch } from '@/components/pages/GlobalSearch';
+import { Problems } from '@/components/pages/Problems';
 import { useAppState } from '@/hooks/useAppState';
 import type { CompressionProfile, Library } from '@/types';
 import './App.css';
@@ -144,6 +145,7 @@ function AppRoutes() {
         <Route path="/history" element={<CompressionHistory />} />
         <Route path="/errors" element={<ErrorHistory />} />
         <Route path="/search" element={<GlobalSearch />} />
+        <Route path="/problems" element={<Problems />} />
         <Route 
           path="/libraries" 
           element={

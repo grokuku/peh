@@ -34,6 +34,8 @@ export function cleanPouilleOutput(raw: string, maxChars = 12000): string {
 export interface PouilleRunResult {
     stdout: string;
     stderr: string;
+    rawStdout: string;
+    rawStderr: string;
     exitCode: number;
     timedOut: boolean;
 }
@@ -50,10 +52,12 @@ export async function runPouille(args: string[], timeoutMs = 120_000): Promise<P
             timeout: timeoutMs,
             maxBuffer: 32 * 1024 * 1024,
         });
-        return { stdout: stripAnsi(stdout), stderr: stripAnsi(stderr), exitCode: 0, timedOut: false };
+        return { stdout: stripAnsi(stdout), stderr: stripAnsi(stderr), rawStdout: String(stdout), rawStderr: String(stderr), exitCode: 0, timedOut: false };
     } catch (err: any) {
-        const stdout = stripAnsi(String(err?.stdout ?? ''));
-        const stderr = stripAnsi(String(err?.stderr ?? ''));
+        const rawStdout = String(err?.stdout ?? '');
+        const rawStderr = String(err?.stderr ?? '');
+        const stdout = stripAnsi(rawStdout);
+        const stderr = stripAnsi(rawStderr);
         if (!stdout && !stderr) {
             throw new Error(err?.message || 'Pouille command failed');
         }
@@ -61,6 +65,8 @@ export async function runPouille(args: string[], timeoutMs = 120_000): Promise<P
         return {
             stdout,
             stderr,
+            rawStdout,
+            rawStderr,
             exitCode: timedOut ? 124 : (typeof err?.code === 'number' ? err.code : 1),
             timedOut,
         };

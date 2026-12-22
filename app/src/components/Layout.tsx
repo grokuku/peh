@@ -10,6 +10,7 @@ import {
   ListOrdered,
   CheckCircle,
   AlertCircle,
+  AlertTriangle,
   Search
 } from '@/components/icons';
 import { Button } from '@/components/ui/button';
@@ -31,6 +32,7 @@ const navItems = [
   { path: '/encoding', label: 'Encodage', icon: Activity },
   { path: '/history', label: 'Historique', icon: CheckCircle },
   { path: '/errors', label: 'Erreurs', icon: AlertCircle },
+  { path: '/problems', label: 'Problèmes', icon: AlertTriangle },
   { path: '/profiles', label: 'Profils de compression', icon: Minimize2 },
   { path: '/settings', label: 'Paramètres', icon: Wrench },
 ] as const;

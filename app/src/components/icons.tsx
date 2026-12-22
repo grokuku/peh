@@ -19,6 +19,7 @@ function icon(name: string) {
 
 export const Activity = icon('activity');
 export const AlertCircle = icon('alert-circle');
+export const AlertTriangle = icon('alert-triangle');
 export const ArrowDown = icon('arrow-down');
 export const ArrowLeft = icon('arrow-left');
 export const ArrowUp = icon('arrow-up');
@@ -37,6 +38,7 @@ export const ChevronUpIcon = icon('chevron-up');
 export const CircleIcon = icon('circle');
 export const Clock = icon('clock');
 export const Cpu = icon('cpu');
+export const Copy = icon('copy');
 export const Edit2 = icon('edit');
 export const File = icon('file');
 export const FileText = icon('file-text');

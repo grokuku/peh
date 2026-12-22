@@ -1,6 +1,6 @@
 import { prisma } from '../config/prisma';
 
-export type ErrorContext = 'SCAN' | 'ENCODE' | 'RESTORE' | 'MATCH';
+export type ErrorContext = 'SCAN' | 'ENCODE' | 'RESTORE' | 'MATCH' | 'INTEGRITY';
 
 export interface VideoErrorInput {
     videoId?: string | null;
@@ -13,6 +13,7 @@ export interface VideoErrorInput {
     context: ErrorContext;
     message: string;
     details?: string | null;
+    resolvedAt?: Date | null;
 }
 
 /** Append an entry to the error history (never throws). */
@@ -30,6 +31,7 @@ export async function recordVideoError(input: VideoErrorInput): Promise<void> {
                 context: input.context,
                 message: input.message.slice(0, 5000),
                 details: input.details ? input.details.slice(0, 30000) : null,
+                resolvedAt: input.resolvedAt ?? null,
             },
         });
     } catch (err) {

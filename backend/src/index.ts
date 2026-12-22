@@ -4,11 +4,12 @@ import path from 'path';
 import fs from 'fs';
 import { z } from 'zod';
 import { prisma } from './config/prisma';
-import { setEncodeConcurrency, setEncodeRateLimit, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue, scanQueue, getQueueStatus, isEncodeJobActive, getEncodeJobState, checkScheduleWindow, reorderWaitingEncodeJobs, isEncodeSort, encodeSortOrderBy, getEncodeSort, setGlobalPaused } from './queue/engine';
+import { setEncodeConcurrency, setEncodeRateLimit, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue, scanQueue, repairQueue, getQueueStatus, isEncodeJobActive, getEncodeJobState, checkScheduleWindow, reorderWaitingEncodeJobs, isEncodeSort, encodeSortOrderBy, getEncodeSort, setGlobalPaused } from './queue/engine';
 import { restoreVideo } from './services/docker';
 import { refreshLibraryWatcher, stopLibraryWatcher, syncWatchers } from './services/watcher';
 
 import './queue/worker';
+import './queue/repair';
 import './queue/engine';
 
 // BigInt serialization: convert to string for JSON responses to avoid precision loss
@@ -1402,19 +1403,166 @@ app.delete('/api/jobs', async (req, res) => {
     }
 });
 
+// --- Maintenance: integrity problems list & repair (mkvmerge via Pouille container) ---
+app.get('/api/integrity/problems', async (req, res) => {
+    try {
+        const errors = await prisma.videoError.findMany({
+            where: { context: 'INTEGRITY', resolvedAt: null },
+            orderBy: { createdAt: 'desc' },
+        });
+        const seen = new Set<string>();
+        const latest: typeof errors = [];
+        for (const e of errors) {
+            const key = e.videoId ?? e.absolutePath ?? e.id;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            latest.push(e);
+        }
+        const videoIds = latest.map(e => e.videoId).filter((id): id is string => !!id);
+        const videos = videoIds.length
+            ? await prisma.video.findMany({
+                where: { id: { in: videoIds } },
+                select: { id: true, status: true, originalSizeBytes: true, compressedSizeBytes: true, duration: true, width: true, height: true },
+            })
+            : [];
+        const videoMap = new Map(videos.map(v => [v.id, v]));
+
+        const [active, waiting] = await Promise.all([repairQueue.getActive(), repairQueue.getWaiting()]);
+        const repairing = [...active, ...waiting]
+            .map(j => j.data?.videoId)
+            .filter((id): id is string => typeof id === 'string');
+
+        res.json(serializeBigInt({
+            data: latest.map(e => ({
+                ...e,
+                video: e.videoId ? (videoMap.get(e.videoId) ?? null) : null,
+            })),
+            repairing,
+        }));
+    } catch (err) {
+        console.error('Error fetching integrity problems:', err);
+        res.status(500).json({ error: 'Failed to fetch integrity problems' });
+    }
+});
+
+const integrityRepairSchema = z.object({ videoIds: z.array(z.string()).min(1) });
+
+// Supprimer du disque + de la base les vidéos à problème (pour re-téléchargement)
+app.post('/api/integrity/delete', async (req, res) => {
+    const parsed = integrityRepairSchema.safeParse(req.body);
+    if (!parsed.success) {
+        res.status(400).json({ error: 'Validation failed', details: parsed.error.errors });
+        return;
+    }
+    try {
+        const ids = Array.from(new Set(parsed.data.videoIds));
+        const videos = await prisma.video.findMany({ where: { id: { in: ids } } });
+        let deleted = 0;
+        let filesDeleted = 0;
+        let skipped = 0;
+
+        for (const video of videos) {
+            if (await isEncodeJobActive(video.id)) {
+                skipped++;
+                continue;
+            }
+            await encodeQueue.remove(`encode-${video.id}`).catch(() => {});
+            await repairQueue.remove(`repair-${video.id}`).catch(() => {});
+
+            try {
+                await fs.promises.unlink(video.absolutePath);
+                filesDeleted++;
+            } catch (err: any) {
+                if (err?.code !== 'ENOENT') {
+                    console.error(`Error deleting file ${video.absolutePath}:`, err);
+                }
+            }
+
+            await prisma.videoError.updateMany({
+                where: {
+                    context: 'INTEGRITY',
+                    resolvedAt: null,
+                    OR: [{ videoId: video.id }, { absolutePath: video.absolutePath }],
+                },
+                data: { resolvedAt: new Date() },
+            }).catch(() => {});
+
+            await prisma.video.delete({ where: { id: video.id } });
+            deleted++;
+        }
+
+        res.json({ deleted, filesDeleted, skipped });
+    } catch (err) {
+        console.error('Error deleting problem videos:', err);
+        res.status(500).json({ error: 'Failed to delete problem videos' });
+    }
+});
+
+app.post('/api/integrity/repair', async (req, res) => {
+    const parsed = integrityRepairSchema.safeParse(req.body);
+    if (!parsed.success) {
+        res.status(400).json({ error: 'Validation failed', details: parsed.error.errors });
+        return;
+    }
+    try {
+        const ids = Array.from(new Set(parsed.data.videoIds));
+        const errors = await prisma.videoError.findMany({
+            where: { context: 'INTEGRITY', resolvedAt: null, videoId: { in: ids } },
+            orderBy: { createdAt: 'desc' },
+        });
+        const errorByVideo = new Map<string, typeof errors[number]>();
+        for (const e of errors) {
+            if (e.videoId && !errorByVideo.has(e.videoId)) errorByVideo.set(e.videoId, e);
+        }
+        const videos = await prisma.video.findMany({
+            where: { id: { in: ids } },
+            include: { library: { select: { id: true, name: true } } },
+        });
+
+        let queued = 0;
+        let skipped = 0;
+        for (const video of videos) {
+            const err = errorByVideo.get(video.id);
+            const absolutePath = err?.absolutePath || video.absolutePath;
+            if (!absolutePath) { skipped++; continue; }
+            const jobId = `repair-${video.id}`;
+            const existing = await repairQueue.getJob(jobId);
+            if (existing) {
+                const st = await existing.getState();
+                if (st === 'waiting' || st === 'active' || st === 'delayed') { skipped++; continue; }
+                await repairQueue.remove(jobId).catch(() => {});
+            }
+            await repairQueue.add('repair-video', {
+                videoId: video.id,
+                absolutePath,
+                filename: video.filename,
+                libraryId: video.libraryId,
+                libraryName: video.library?.name ?? null,
+            }, { jobId });
+            queued++;
+        }
+
+        res.json({ queued, skipped });
+    } catch (err) {
+        console.error('Error queuing repair:', err);
+        res.status(500).json({ error: 'Failed to queue repair' });
+    }
+});
+
 // --- Maintenance: reset video data (keeps libraries, profiles and settings) ---
 app.post('/api/admin/reset', async (req, res) => {
     try {
-        const [activeEncode, activeScan] = await Promise.all([
+        const [activeEncode, activeScan, activeRepair] = await Promise.all([
             encodeQueue.getActiveCount(),
             scanQueue.getActiveCount(),
+            repairQueue.getActiveCount(),
         ]);
-        if (activeEncode > 0 || activeScan > 0) {
-            res.status(409).json({ error: 'Impossible de réinitialiser pendant un encodage ou un scan en cours' });
+        if (activeEncode > 0 || activeScan > 0 || activeRepair > 0) {
+            res.status(409).json({ error: 'Impossible de réinitialiser pendant un encodage, un scan ou une réparation en cours' });
             return;
         }
 
-        // Clear BullMQ encode + scan queues (waiting, delayed, completed, failed)
+        // Clear BullMQ encode + scan + repair queues (waiting, delayed, completed, failed)
         try {
             await encodeQueue.obliterate({ force: true });
         } catch (err) {
@@ -1424,6 +1572,11 @@ app.post('/api/admin/reset', async (req, res) => {
             await scanQueue.obliterate({ force: true });
         } catch (err) {
             console.warn('[Reset] scanQueue obliterate failed:', err);
+        }
+        try {
+            await repairQueue.obliterate({ force: true });
+        } catch (err) {
+            console.warn('[Reset] repairQueue obliterate failed:', err);
         }
 
         const [compressions, errors, videos] = await prisma.$transaction([

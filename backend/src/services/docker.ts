@@ -245,7 +245,10 @@ export async function executeEncodeJob(videoId: string): Promise<void> {
             // un retry, avec les lignes d'avertissement dans le message.
             if (failLines.length > 0 || skipped) {
                 const detail = failLines.join(' ; ') || 'encodage annulé (Skipped)';
-                const message = `Encodage échoué — ${detail}`;
+                const integrityIssue = /mkvextract|matroska|resync/i.test(summaryOutput) || /mkvextract/i.test(detail);
+                const message = integrityIssue
+                    ? `Fichier probablement corrompu — extraction mkvextract échouée (${detail})`
+                    : `Encodage échoué — ${detail}`;
                 console.warn(`[Encoder] Skipped/failed for ${video.filename}: ${message}`);
 
                 await prisma.video.update({
@@ -265,7 +268,7 @@ export async function executeEncodeJob(videoId: string): Promise<void> {
                     libraryName,
                     profileId: profile.id,
                     profileName: profile.name,
-                    context: 'ENCODE',
+                    context: integrityIssue ? 'INTEGRITY' : 'ENCODE',
                     message,
                     details: [
                         summaryOutput ? `--- sortie ---\n${summaryOutput}` : '',
