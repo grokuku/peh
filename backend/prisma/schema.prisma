@@ -12,6 +12,7 @@ model GlobalSettings {
   maxJobsPerHour    Int    @default(0)
   scheduleWindow    String // JSON
   encodeSort        String @default("size_desc")
+  paused            Boolean @default(false) // Pause globale manuelle (files scan + encodage)
 }
 
 model Library {

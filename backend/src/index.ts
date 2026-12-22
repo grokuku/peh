@@ -4,7 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { z } from 'zod';
 import { prisma } from './config/prisma';
-import { setEncodeConcurrency, setEncodeRateLimit, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue, scanQueue, getQueueStatus, isEncodeJobActive, getEncodeJobState, checkScheduleWindow, reorderWaitingEncodeJobs, isEncodeSort, encodeSortOrderBy, getEncodeSort } from './queue/engine';
+import { setEncodeConcurrency, setEncodeRateLimit, enqueueSingleVideo, enqueueVideosForEncoding, encodeQueue, scanQueue, getQueueStatus, isEncodeJobActive, getEncodeJobState, checkScheduleWindow, reorderWaitingEncodeJobs, isEncodeSort, encodeSortOrderBy, getEncodeSort, setGlobalPaused } from './queue/engine';
 import { restoreVideo } from './services/docker';
 import { refreshLibraryWatcher, stopLibraryWatcher, syncWatchers } from './services/watcher';
 
@@ -15,6 +15,7 @@ import './queue/engine';
 function serializeBigInt(obj: any): any {
     if (obj === null || obj === undefined) return obj;
     if (typeof obj === 'bigint') return obj.toString();
+    if (obj instanceof Date) return obj.toISOString();
     if (Array.isArray(obj)) return obj.map(serializeBigInt);
     if (typeof obj === 'object') {
         const result: any = {};
@@ -108,6 +109,7 @@ const settingsUpdateSchema = z.object({
     maxConcurrentJobs: z.number().int().min(1).max(16).optional(),
     maxJobsPerHour: z.number().int().min(0).max(1000).optional(),
     encodeSort: z.enum(['size_desc', 'size_asc', 'filename_asc', 'filename_desc', 'duration_desc', 'duration_asc', 'createdAt_desc', 'createdAt_asc']).optional(),
+    paused: z.boolean().optional(),
     scheduleWindow: z.object({
         enabled: z.boolean(),
         startTime: z.string().regex(/^\d{2}:\d{2}$/, 'Format HH:MM requis'),
@@ -157,6 +159,7 @@ async function getOrCreateSettings() {
             maxConcurrentJobs: 1,
             maxJobsPerHour: 0,
             encodeSort: 'size_desc',
+            paused: false,
             scheduleWindow: JSON.stringify({ enabled: false, startTime: '22:00', endTime: '08:00' }),
         }
     });
@@ -199,6 +202,9 @@ app.put('/api/settings', async (req, res) => {
         if (data.encodeSort !== undefined) {
             updateData.encodeSort = data.encodeSort;
         }
+        if (data.paused !== undefined) {
+            updateData.paused = data.paused;
+        }
 
         const updated = await prisma.globalSettings.update({
             where: { id: current.id },
@@ -234,6 +240,13 @@ app.put('/api/settings', async (req, res) => {
                 }
             } catch (err) {
                 console.error('Error reordering encode queue:', err);
+            }
+        }
+        if (data.paused !== undefined) {
+            try {
+                await setGlobalPaused(data.paused);
+            } catch (err) {
+                console.error('Error applying global pause state:', err);
             }
         }
 
@@ -446,6 +459,82 @@ app.delete('/api/libraries/:id', async (req, res) => {
 // --- Videos API ---
 
 // Legacy generic endpoint (Limited to 100 to prevent crash)
+// --- Global media search across all libraries ---
+app.get('/api/videos/search', async (req, res) => {
+    try {
+        const q = String(req.query.q ?? '').trim();
+        const page = Math.max(parseInt(req.query.page as string) || 1, 1);
+        const rawLimit = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 200);
+
+        if (!q) {
+            res.json({ data: [], total: 0, page, totalPages: 0, q });
+            return;
+        }
+
+        const where = {
+            OR: [
+                { filename: { contains: q } },
+                { seriesTitle: { contains: q } },
+                { absolutePath: { contains: q } },
+                { videoTags: { contains: q } },
+            ],
+        };
+        const skip = (page - 1) * rawLimit;
+
+        const [total, videos] = await prisma.$transaction([
+            prisma.video.count({ where }),
+            prisma.video.findMany({
+                where,
+                orderBy: { filename: 'asc' },
+                skip,
+                take: rawLimit,
+                include: { library: { select: { id: true, name: true } } },
+            }),
+        ]);
+
+        const profileIds = Array.from(new Set(videos.map(v => v.matchedProfileId).filter((id): id is string => !!id)));
+        const profiles = profileIds.length
+            ? await prisma.compressionProfile.findMany({
+                where: { id: { in: profileIds } },
+                select: { id: true, name: true },
+            })
+            : [];
+        const profileMap = new Map(profiles.map(p => [p.id, p.name]));
+
+        res.json({
+            data: serializeBigInt(videos.map(v => ({
+                id: v.id,
+                filename: v.filename,
+                absolutePath: v.absolutePath,
+                libraryId: v.libraryId,
+                libraryName: v.library?.name ?? null,
+                status: v.status,
+                originalSizeBytes: v.originalSizeBytes,
+                compressedSizeBytes: v.compressedSizeBytes,
+                duration: v.duration,
+                width: v.width,
+                height: v.height,
+                bitrate: v.bitrate,
+                videoCodec: v.videoCodec,
+                videoTags: v.videoTags,
+                seriesTitle: v.seriesTitle,
+                matchReason: v.matchReason,
+                bypassReason: v.bypassReason,
+                encodeError: v.encodeError,
+                matchedProfileId: v.matchedProfileId,
+                profileName: v.matchedProfileId ? (profileMap.get(v.matchedProfileId) ?? null) : null,
+            }))),
+            total,
+            page,
+            totalPages: Math.ceil(total / rawLimit),
+            q,
+        });
+    } catch (err) {
+        console.error('Error searching videos:', err);
+        res.status(500).json({ error: 'Failed to search videos' });
+    }
+});
+
 // --- Video details (metadata + compression/error history for one video) ---
 app.get('/api/videos/:id/details', async (req, res) => {
     try {
@@ -1310,6 +1399,51 @@ app.delete('/api/jobs', async (req, res) => {
     } catch (err) {
         console.error('Error cleaning jobs:', err);
         res.status(500).json({ error: 'Failed to clean jobs' });
+    }
+});
+
+// --- Maintenance: reset video data (keeps libraries, profiles and settings) ---
+app.post('/api/admin/reset', async (req, res) => {
+    try {
+        const [activeEncode, activeScan] = await Promise.all([
+            encodeQueue.getActiveCount(),
+            scanQueue.getActiveCount(),
+        ]);
+        if (activeEncode > 0 || activeScan > 0) {
+            res.status(409).json({ error: 'Impossible de réinitialiser pendant un encodage ou un scan en cours' });
+            return;
+        }
+
+        // Clear BullMQ encode + scan queues (waiting, delayed, completed, failed)
+        try {
+            await encodeQueue.obliterate({ force: true });
+        } catch (err) {
+            console.warn('[Reset] encodeQueue obliterate failed:', err);
+        }
+        try {
+            await scanQueue.obliterate({ force: true });
+        } catch (err) {
+            console.warn('[Reset] scanQueue obliterate failed:', err);
+        }
+
+        const [compressions, errors, videos] = await prisma.$transaction([
+            prisma.compressionRecord.deleteMany({}),
+            prisma.videoError.deleteMany({}),
+            prisma.video.deleteMany({}),
+        ]);
+        await prisma.library.updateMany({ data: { lastScan: null } });
+
+        res.json({
+            success: true,
+            deleted: {
+                videos: videos.count,
+                compressions: compressions.count,
+                errors: errors.count,
+            },
+        });
+    } catch (err) {
+        console.error('Error resetting video data:', err);
+        res.status(500).json({ error: 'Failed to reset video data' });
     }
 });
 

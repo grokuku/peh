@@ -9,6 +9,7 @@ import { EncodingMonitor } from '@/components/pages/EncodingMonitor';
 import { ToCompress } from '@/components/pages/ToCompress';
 import { CompressionHistory } from '@/components/pages/CompressionHistory';
 import { ErrorHistory } from '@/components/pages/ErrorHistory';
+import { GlobalSearch } from '@/components/pages/GlobalSearch';
 import { useAppState } from '@/hooks/useAppState';
 import type { CompressionProfile, Library } from '@/types';
 import './App.css';
@@ -142,6 +143,7 @@ function AppRoutes() {
         <Route path="/queue" element={<ToCompress />} />
         <Route path="/history" element={<CompressionHistory />} />
         <Route path="/errors" element={<ErrorHistory />} />
+        <Route path="/search" element={<GlobalSearch />} />
         <Route 
           path="/libraries" 
           element={

@@ -7,6 +7,7 @@ import {
   Save,
   RotateCcw,
   Info,
+  Trash2,
 } from '@/components/icons';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -14,6 +15,9 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
+import { api, getErrorMessage } from '@/lib/api';
+import { toast } from '@/lib/toast';
+import { confirmAction } from '@/lib/modal';
 import type { GlobalSettings, ScheduleWindow } from '@/types';
 
 interface SettingsProps {
@@ -42,6 +46,7 @@ export function SettingsPage({ settings, onUpdate }: SettingsProps) {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [hasChanges, setHasChanges] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const saveSuccessTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Sync local state from props
@@ -316,6 +321,56 @@ export function SettingsPage({ settings, onUpdate }: SettingsProps) {
               </p>
             </div>
           )}
+        </CardContent>
+      </Card>
+
+      {/* Maintenance / Reset Card */}
+      <Card className="bg-app-surface border-app-error/40">
+        <CardHeader>
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 bg-gradient-to-br from-app-error to-app-error/70 rounded-lg flex items-center justify-center">
+              <Trash2 className="w-5 h-5 text-app-text" />
+            </div>
+            <div>
+              <CardTitle className="text-app-text text-lg">Maintenance</CardTitle>
+              <CardDescription className="text-app-text-muted">
+                Repartir sur des données propres après des essais
+              </CardDescription>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-xs text-app-text-muted">
+            Supprime <strong className="text-app-text-secondary">toutes les vidéos scannées</strong>, l’historique des compressions et des erreurs,
+            et vide les files de jobs (scan + encodage). Les bibliothèques, les profils et les paramètres sont conservés.
+            Refusé si un encodage ou un scan est en cours.
+          </p>
+          <Button
+            variant="outline"
+            disabled={resetting}
+            onClick={async () => {
+              const ok = await confirmAction({
+                title: 'Réinitialiser les données vidéos',
+                description: 'Vidéos, historiques et files de jobs seront supprimés. Bibliothèques, profils et paramètres sont conservés. Continuer ?',
+                confirmLabel: 'Réinitialiser',
+                danger: true,
+              });
+              if (!ok) return;
+              setResetting(true);
+              try {
+                const res = await api.post<{ deleted: { videos: number; compressions: number; errors: number } }>('/api/admin/reset');
+                toast.success(`Réinitialisé : ${res.deleted.videos} vidéo(s), ${res.deleted.compressions} compression(s), ${res.deleted.errors} erreur(s) supprimées`);
+              } catch (err) {
+                toast.error(getErrorMessage(err, 'Échec de la réinitialisation'));
+              } finally {
+                setResetting(false);
+              }
+            }}
+            className="gap-2 border-app-error/50 text-app-error hover:bg-app-error/10"
+          >
+            <RotateCcw className="w-4 h-4" />
+            {resetting ? 'Réinitialisation…' : 'Réinitialiser les données vidéos'}
+          </Button>
         </CardContent>
       </Card>
 

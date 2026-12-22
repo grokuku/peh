@@ -83,6 +83,40 @@ function createEncodeWorker(concurrency: number, maxJobsPerHour: number): Worker
 
 let encodeWorker = createEncodeWorker(currentConcurrency, currentMaxJobsPerHour);
 let pendingWorkerRecreation = false;
+let pausedByUser = false;
+let queuePausedBySchedule = false;
+
+/**
+ * Aligne l'état pause/reprise des files sur l'état global :
+ *   - encodage en pause si pause manuelle OU hors fenêtre de planification ;
+ *   - scan en pause si pause manuelle uniquement.
+ */
+async function syncQueuePauseState(): Promise<void> {
+    const pauseEncode = pausedByUser || queuePausedBySchedule;
+    try {
+        if (pauseEncode) await encodeQueue.pause();
+        else await encodeQueue.resume();
+    } catch (err) {
+        console.error('[Engine] Failed to sync encode queue pause state:', err);
+    }
+    try {
+        if (pausedByUser) await scanQueue.pause();
+        else await scanQueue.resume();
+    } catch (err) {
+        console.error('[Engine] Failed to sync scan queue pause state:', err);
+    }
+}
+
+export function isGloballyPaused(): boolean {
+    return pausedByUser;
+}
+
+/** Pause/reprend globalement les files de scan et d'encodage. */
+export async function setGlobalPaused(paused: boolean): Promise<void> {
+    pausedByUser = !!paused;
+    await syncQueuePauseState();
+    console.log(`[Engine] Global pause ${pausedByUser ? 'ENABLED (scan + encodage en pause)' : 'disabled'}`);
+}
 
 // Initialize concurrency + rate limit from persisted GlobalSettings at startup
 (async () => {
@@ -91,9 +125,11 @@ let pendingWorkerRecreation = false;
         if (settings) {
             currentConcurrency = settings.maxConcurrentJobs || 1;
             currentMaxJobsPerHour = settings.maxJobsPerHour || 0;
+            pausedByUser = !!settings.paused;
             // Recreate the worker with persisted settings (limiter must be set at creation)
             await recreateEncodeWorker();
-            console.log(`[Engine] Initialized from settings: concurrency=${currentConcurrency}, maxJobsPerHour=${currentMaxJobsPerHour}`);
+            await syncQueuePauseState();
+            console.log(`[Engine] Initialized from settings: concurrency=${currentConcurrency}, maxJobsPerHour=${currentMaxJobsPerHour}, paused=${pausedByUser}`);
         }
     } catch (err) {
         console.error('[Engine] Could not load settings, using defaults:', err);
@@ -181,22 +217,21 @@ function isWithinScheduleWindow(window: { enabled: boolean; startTime: string; e
     return currentMinutes >= startMinutes || currentMinutes < endMinutes;
 }
 
-let queuePausedBySchedule = false;
-
 export async function checkScheduleWindow() {
     try {
         const settings = await prisma.globalSettings.findUnique({ where: { id: '__singleton__' } });
         if (!settings) return;
         const window = JSON.parse(settings.scheduleWindow);
         const within = isWithinScheduleWindow(window);
-        if (within && queuePausedBySchedule) {
-            await encodeQueue.resume();
-            queuePausedBySchedule = false;
-            console.log(`[Engine] Schedule window active — encoding queue resumed`);
-        } else if (!within && !queuePausedBySchedule) {
-            await encodeQueue.pause();
-            queuePausedBySchedule = true;
-            console.log(`[Engine] Outside schedule window — encoding queue paused`);
+        const previouslyPaused = queuePausedBySchedule;
+        queuePausedBySchedule = !within;
+        if (queuePausedBySchedule !== previouslyPaused) {
+            await syncQueuePauseState();
+            if (queuePausedBySchedule) {
+                console.log(`[Engine] Outside schedule window — encoding queue paused${pausedByUser ? ' (already paused by user)' : ''}`);
+            } else {
+                console.log(`[Engine] Schedule window active — encoding queue ${pausedByUser ? 'still paused (pause manuelle)' : 'resumed'}`);
+            }
         }
     } catch (err) {
         console.error('[Engine] Error checking schedule window:', err);
@@ -211,6 +246,7 @@ export async function checkScheduleWindow() {
  */
 async function checkAutoScanLibraries() {
     try {
+        if (pausedByUser) return; // pause globale : pas de nouveau scan planifié
         const libs = await prisma.library.findMany({ where: { autoScan: true } });
         const now = Date.now();
         let scheduled = 0;

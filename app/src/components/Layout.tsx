@@ -9,14 +9,16 @@ import {
   Activity,
   ListOrdered,
   CheckCircle,
-  AlertCircle
+  AlertCircle,
+  Search
 } from '@/components/icons';
 import { Button } from '@/components/ui/button';
-import { useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { useState, type FormEvent } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useHealthCheck } from '@/hooks/useHealthCheck';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import { AmbientBackground } from '@/components/AmbientBackground';
+import { PauseToggle } from '@/components/PauseToggle';
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -44,6 +46,7 @@ function getActivePath(pathname: string): string {
 
 /** Get the page title from the path, with special handling for sub-routes */
 function getPageTitle(pathname: string): string {
+  if (pathname === '/search') return 'Recherche';
   if (pathname.startsWith('/libraries/') && pathname !== '/libraries') {
     return 'Détail bibliothèque';
   }
@@ -53,9 +56,18 @@ function getPageTitle(pathname: string): string {
 
 export function Layout({ children }: LayoutProps) {
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [searchTerm, setSearchTerm] = useState('');
   const healthStatus = useHealthCheck();
   const location = useLocation();
+  const navigate = useNavigate();
   const activePath = getActivePath(location.pathname);
+
+  const submitSearch = (e: FormEvent) => {
+    e.preventDefault();
+    const q = searchTerm.trim();
+    if (!q) return;
+    navigate(`/search?q=${encodeURIComponent(q)}`);
+  };
 
   const healthDotClass = healthStatus === 'online'
     ? 'bg-app-success animate-pulse'
@@ -152,7 +164,18 @@ export function Layout({ children }: LayoutProps) {
           <h1 className="text-xl font-semibold text-app-text">
             {getPageTitle(location.pathname)}
           </h1>
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
+            <form onSubmit={submitSearch} className="relative">
+              <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-app-text-muted/80 pointer-events-none" />
+              <input
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Rechercher un média…"
+                aria-label="Rechercher dans toutes les bibliothèques"
+                className="pl-7 pr-2 w-56 bg-muted border border-app-border-light rounded h-7 text-xs text-app-text placeholder:text-app-text-faint focus:outline-none focus:ring-1 focus:ring-primary/50"
+              />
+            </form>
+            <PauseToggle />
             <div className="text-sm text-app-text-muted">
               {new Date().toLocaleDateString('fr-FR', { 
                 weekday: 'long', 

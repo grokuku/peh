@@ -9,6 +9,28 @@ export function stripAnsi(s: string): string {
     return s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\r/g, '');
 }
 
+/**
+ * Nettoie la sortie brute de Pouille (spinners/progress "Probing streams ...",
+ * "Crop detection ...", doublons) et garde la FIN du log (la plus utile pour
+ * le diagnostic), sur `maxChars` caractères.
+ */
+export function cleanPouilleOutput(raw: string, maxChars = 12000): string {
+    const segments = String(raw ?? '').split(/\r\n|\r|\n/);
+    const out: string[] = [];
+    const spinnerRe = /^(?:[|/\\-]\s*)?(?:Probing streams|Crop detection|Scanning streams|Extracting streams?|Checking file integrity)\b.*(?:\.\.\.|…)/;
+    for (const seg of segments) {
+        const line = stripAnsi(seg).trim();
+        if (!line) continue;
+        if (spinnerRe.test(line)) continue;
+        if (/^[|/\\-\s.]+$/.test(line)) continue;
+        if (out.length && out[out.length - 1] === line) continue;
+        out.push(line);
+    }
+    const cleaned = out.join('\n');
+    if (cleaned.length <= maxChars) return cleaned;
+    return '[… début tronqué …]\n' + cleaned.slice(cleaned.length - maxChars);
+}
+
 export interface PouilleRunResult {
     stdout: string;
     stderr: string;

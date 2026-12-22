@@ -3,6 +3,7 @@ import { promisify } from 'util';
 import fs from 'fs/promises';
 import { prisma } from '../config/prisma';
 import { recordCompression, recordVideoError } from './history';
+import { cleanPouilleOutput } from './pouille';
 
 const execFileAsync = promisify(execFile);
 
@@ -197,9 +198,10 @@ export async function executeEncodeJob(videoId: string): Promise<void> {
         });
         const stdout = stripAnsi(rawStdout);
         const stderr = stripAnsi(rawStderr);
+        const summaryOutput = cleanPouilleOutput(rawStdout, 12000);
 
         console.log(`[Encoder] Completed for ${video.filename}`);
-        if (stdout) console.log(`[Encoder] stdout:\n${stdout.substring(0, 5000)}`);
+        if (summaryOutput) console.log(`[Encoder] output:\n${summaryOutput.substring(0, 5000)}`);
         if (stderr) console.log(`[Encoder] stderr:\n${stderr.substring(0, 2000)}`);
 
         const newStat = await fs.stat(video.absolutePath);
@@ -210,9 +212,113 @@ export async function executeEncodeJob(videoId: string): Promise<void> {
         console.log(`[Encoder] Video ${video.filename}: ${originalSize.toString()} -> ${newSize.toString()} bytes (ratio: ${ratio}x, saved: ${savedBytes.toString()} bytes)`);
 
         const finishedAt = new Date();
+        const durationMs = finishedAt.getTime() - startedAt.getTime();
         const gainPercent = originalSize > 0n
             ? Math.round((Number(savedBytes) / Number(originalSize)) * 10000) / 100
             : 0;
+
+        // Détection d'un encodage « sans gain » : Pouille peut annuler
+        // l'encodage (ex. flux encodé > --max-growth-ratio) et se contenter de
+        // remuxer l'original (quand --no-growth-remux n'est pas actif). Le
+        // fichier est alors identique (0 % de gain) : ce n'est PAS une
+        // compression réussie. On marque la vidéo BYPASSED avec la raison et
+        // on journalise l'évènement dans l'historique des erreurs.
+        const isEncode = profile.type !== 'REMUX';
+        const minExpectedGain = profile.maxGrowthRatio && profile.maxGrowthRatio > 0 && profile.maxGrowthRatio < 100
+            ? (100 - profile.maxGrowthRatio) * 0.25
+            : 0;
+        const noGain = isEncode && (
+            savedBytes <= 0n ||
+            gainPercent <= 0.5 ||
+            (minExpectedGain > 0 && gainPercent < minExpectedGain)
+        );
+
+        if (noGain) {
+            const failLines = summaryOutput
+                .split('\n')
+                .map((l) => l.trim())
+                .filter((l) => /^(Wrn|Warn|Error)\b/i.test(l));
+            const skipped = /\bSkipped\s*$/m.test(stdout);
+
+            // Échec réel (ex. mkvextract exit Code: 1 → extraction des flux
+            // impossible, disque tmp plein…) : on marque ERROR pour permettre
+            // un retry, avec les lignes d'avertissement dans le message.
+            if (failLines.length > 0 || skipped) {
+                const detail = failLines.join(' ; ') || 'encodage annulé (Skipped)';
+                const message = `Encodage échoué — ${detail}`;
+                console.warn(`[Encoder] Skipped/failed for ${video.filename}: ${message}`);
+
+                await prisma.video.update({
+                    where: { id: videoId },
+                    data: {
+                        status: 'ERROR',
+                        encodeError: message.slice(0, 5000),
+                        lastEncodeOutput: summaryOutput,
+                    },
+                });
+
+                await recordVideoError({
+                    videoId,
+                    filename: video.filename,
+                    absolutePath: video.absolutePath,
+                    libraryId: video.libraryId,
+                    libraryName,
+                    profileId: profile.id,
+                    profileName: profile.name,
+                    context: 'ENCODE',
+                    message,
+                    details: [
+                        summaryOutput ? `--- sortie ---\n${summaryOutput}` : '',
+                        stderr ? `--- stderr ---\n${stderr}` : '',
+                    ].filter(Boolean).join('\n'),
+                });
+                return;
+            }
+
+            const message = profile.maxGrowthRatio && profile.maxGrowthRatio > 0 && profile.maxGrowthRatio < 100
+                ? `Aucune compression obtenue (gain ${gainPercent.toFixed(2)} %) : le flux encodé dépasse le ratio de croissance max (${profile.maxGrowthRatio} %) — Pouille a conservé/remuxé l'original.`
+                : `Aucune compression obtenue (gain ${gainPercent.toFixed(2)} %) — fichier inchangé ou remuxé par Pouille.`;
+
+            console.warn(`[Encoder] No compression for ${video.filename}: ${message}`);
+
+            await prisma.video.update({
+                where: { id: videoId },
+                data: {
+                    status: 'BYPASSED',
+                    originalSizeBytes: newSize,
+                    compressedSizeBytes: null,
+                    matchedProfileId: null,
+                    matchReason: null,
+                    bypassReason: message.slice(0, 500),
+                    encodeError: null,
+                    lastEncodeOutput: summaryOutput,
+                },
+            });
+
+            await recordVideoError({
+                videoId,
+                filename: video.filename,
+                absolutePath: video.absolutePath,
+                libraryId: video.libraryId,
+                libraryName,
+                profileId: profile.id,
+                profileName: profile.name,
+                context: 'ENCODE',
+                message,
+                details: [
+                    summaryOutput ? `--- sortie ---\n${summaryOutput}` : '',
+                    stderr ? `--- stderr ---\n${stderr}` : '',
+                ].filter(Boolean).join('\n'),
+            });
+            return;
+        }
+
+        // Débits avant/après calculés de façon homogène (débit moyen du fichier
+        // complet, taille / durée) au lieu de comparer un débit de piste vidéo
+        // à un débit fichier.
+        const originalBitrate = video.duration && video.duration > 0
+            ? BigInt(Math.round((Number(originalSize) * 8) / video.duration))
+            : video.bitrate;
         const compressedBitrate = video.duration && video.duration > 0
             ? BigInt(Math.round((Number(newSize) * 8) / video.duration))
             : null;
@@ -222,7 +328,7 @@ export async function executeEncodeJob(videoId: string): Promise<void> {
             data: {
                 status: 'SIZE_OK',
                 compressedSizeBytes: newSize,
-                lastEncodeOutput: stdout.substring(0, 10000),
+                lastEncodeOutput: summaryOutput,
                 encodeError: null,
             },
         });
@@ -237,10 +343,10 @@ export async function executeEncodeJob(videoId: string): Promise<void> {
             profileName: profile.name,
             startedAt,
             finishedAt,
-            durationMs: finishedAt.getTime() - startedAt.getTime(),
+            durationMs,
             originalSizeBytes: originalSize,
             compressedSizeBytes: newSize,
-            originalBitrate: video.bitrate,
+            originalBitrate,
             compressedBitrate,
             originalVideoCodec: video.videoCodec,
             compressedVideoCodec: profile.encoder ?? video.videoCodec,
@@ -252,11 +358,13 @@ export async function executeEncodeJob(videoId: string): Promise<void> {
             compressedDuration: video.duration,
             gainBytes: savedBytes,
             gainPercent,
-            output: stdout,
+            output: summaryOutput,
         });
     } catch (err: any) {
-        const stdout = stripAnsi(String(err?.stdout ?? ''));
-        const stderr = stripAnsi(String(err?.stderr ?? ''));
+        const stdoutRaw = String(err?.stdout ?? '');
+        const stderrRaw = String(err?.stderr ?? '');
+        const summaryOutput = cleanPouilleOutput(stdoutRaw, 12000);
+        const stderr = stripAnsi(stderrRaw);
         const message = String(err?.message ?? 'Unknown error').slice(0, 5000);
         console.error(`[Encoder] Failed for ${video.filename}:`, message);
 
@@ -269,7 +377,7 @@ export async function executeEncodeJob(videoId: string): Promise<void> {
         });
 
         const details = [
-            stdout ? `--- stdout ---\n${stdout}` : '',
+            summaryOutput ? `--- sortie ---\n${summaryOutput}` : '',
             stderr ? `--- stderr ---\n${stderr}` : '',
         ].filter(Boolean).join('\n');
 

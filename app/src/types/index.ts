@@ -152,6 +152,7 @@ export interface GlobalSettings {
   maxConcurrentJobs: number;
   maxJobsPerHour: number;
   encodeSort?: string;
+  paused?: boolean;
   scheduleWindow: ScheduleWindow;
 }
 
