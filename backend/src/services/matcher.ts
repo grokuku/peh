@@ -181,11 +181,11 @@ export function evaluateHouseCriteria(video: MatchableVideo, profile: MatchableP
         }
     }
     if (profile.maxDuration != null) {
-        if (video.duration == null || video.duration >= profile.maxDuration) {
+        if (video.duration == null || video.duration > profile.maxDuration) {
             matches = false;
-            rejections.push(`durée ${video.duration != null ? Math.round(video.duration) + ' s' : 'inconnue'} ≥ maximum ${profile.maxDuration} s`);
+            rejections.push(`durée ${video.duration != null ? Math.round(video.duration) + ' s' : 'inconnue'} > maximum ${profile.maxDuration} s`);
         } else {
-            reasons.push(`durée ${Math.round(video.duration!)} s < ${profile.maxDuration} s`);
+            reasons.push(`durée ${Math.round(video.duration)} s ≤ ${profile.maxDuration} s`);
         }
     }
     if (profile.minResolution != null) {
@@ -197,11 +197,11 @@ export function evaluateHouseCriteria(video: MatchableVideo, profile: MatchableP
         }
     }
     if (profile.maxResolution != null) {
-        if (videoHeight == null || videoHeight >= profile.maxResolution) {
+        if (videoHeight == null || videoHeight > profile.maxResolution) {
             matches = false;
-            rejections.push(`résolution ${videoHeight != null ? videoHeight + 'p' : 'inconnue'} ≥ maximum ${profile.maxResolution}p`);
+            rejections.push(`résolution ${videoHeight != null ? videoHeight + 'p' : 'inconnue'} > maximum ${profile.maxResolution}p`);
         } else {
-            reasons.push(`résolution ${videoHeight}p < ${profile.maxResolution}p`);
+            reasons.push(`résolution ${videoHeight}p ≤ ${profile.maxResolution}p`);
         }
     }
     if (profile.minSize != null) {
@@ -213,11 +213,33 @@ export function evaluateHouseCriteria(video: MatchableVideo, profile: MatchableP
         }
     }
     if (profile.maxSize != null) {
-        if (videoSizeMb >= profile.maxSize) {
+        if (videoSizeMb > profile.maxSize) {
             matches = false;
-            rejections.push(`taille ${videoSizeMb.toFixed(0)} Mo ≥ maximum ${profile.maxSize} Mo`);
+            rejections.push(`taille ${videoSizeMb.toFixed(0)} Mo > maximum ${profile.maxSize} Mo`);
         } else {
-            reasons.push(`taille ${videoSizeMb.toFixed(0)} Mo < ${profile.maxSize} Mo`);
+            reasons.push(`taille ${videoSizeMb.toFixed(0)} Mo ≤ ${profile.maxSize} Mo`);
+        }
+    }
+
+    return { matches, reasons, rejections };
+}
+
+/**
+ * Évalue uniquement le `tagFilter` d'un profil sur les métadonnées de la vidéo
+ * (tags Pouille stockés + codec/résolution dérivés).
+ */
+export function evaluateTagFilterInPeh(video: MatchableVideo, profile: MatchableProfile): CriteriaResult {
+    const reasons: string[] = [];
+    const rejections: string[] = [];
+    let matches = true;
+
+    if (profile.tagFilter) {
+        const videoTags = deriveVideoTags(video);
+        if (!matchesTagFilter(videoTags, profile.tagFilter)) {
+            matches = false;
+            rejections.push(`tags [${videoTags.join(' ') || 'aucun'}] ne correspondent pas à ${profile.tagFilter}`);
+        } else {
+            reasons.push(`tags compatibles avec ${profile.tagFilter}`);
         }
     }
 
@@ -250,22 +272,23 @@ export function evaluateFiltersInPeh(video: MatchableVideo, profile: MatchablePr
         }
     }
 
-    if (profile.tagFilter) {
-        const videoTags = deriveVideoTags(video);
-        if (!matchesTagFilter(videoTags, profile.tagFilter)) {
-            matches = false;
-            rejections.push(`tags [${videoTags.join(' ') || 'aucun'}] ne correspondent pas à ${profile.tagFilter}`);
-        } else {
-            reasons.push(`tags compatibles avec ${profile.tagFilter}`);
-        }
+    const tag = evaluateTagFilterInPeh(video, profile);
+    if (!tag.matches) {
+        matches = false;
+        rejections.push(...tag.rejections);
+    } else {
+        reasons.push(...tag.reasons);
     }
 
     return { matches, reasons, rejections };
 }
 
 /**
- * For an already-processed video: only re-attempt when forceEncode is set or
- * its effective bitrate is still within the profile's brBracket.
+ * For an already-processed video: re-check the profile's source criteria
+ * (duration, resolution, ORIGINAL size, tagFilter) on the stored metadata,
+ * then only apply the retry rule (forceEncode or effective compressed bitrate
+ * still inside brBracket). This prevents a 4K video from being re-selected by
+ * a "1080p / -4k" profile just because its compressed bitrate is still high.
  */
 export function evaluateProcessedVideo(
     video: MatchableVideo,
@@ -276,14 +299,26 @@ export function evaluateProcessedVideo(
         if (profile.forceEncode) {
             return { profileId: profile.id, reason: `Profil « ${profile.name} » : ré-encodage forcé (forceEncode)` };
         }
+
+        const house = evaluateHouseCriteria(video, profile);
+        if (!house.matches) continue;
+
+        const tag = evaluateTagFilterInPeh(video, profile);
+        if (!tag.matches) continue;
+
         if (profile.brBracket) {
             const bracket = parseBitrateBracket(profile.brBracket);
             const within = (bracket.min == null || (kbps != null && kbps >= bracket.min))
                 && (bracket.max == null || (kbps != null && kbps < bracket.max));
             if (within) {
+                const reasons = [
+                    ...house.reasons,
+                    ...tag.reasons,
+                    `bitrate effectif ${kbps != null ? Math.round(kbps) : '?'} Kbps encore dans la plage ${profile.brBracket} Kbps`,
+                ];
                 return {
                     profileId: profile.id,
-                    reason: `Profil « ${profile.name} » : bitrate effectif ${kbps != null ? Math.round(kbps) : '?'} Kbps encore dans la plage ${profile.brBracket} Kbps`,
+                    reason: `Profil « ${profile.name} » : ${reasons.join(' · ')}`,
                 };
             }
         }
