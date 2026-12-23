@@ -47,6 +47,7 @@ export function SettingsPage({ settings, onUpdate }: SettingsProps) {
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [hasChanges, setHasChanges] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [clearingBackup, setClearingBackup] = useState(false);
   const saveSuccessTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Sync local state from props
@@ -371,6 +372,39 @@ export function SettingsPage({ settings, onUpdate }: SettingsProps) {
             <RotateCcw className="w-4 h-4" />
             {resetting ? 'Réinitialisation…' : 'Réinitialiser les données vidéos'}
           </Button>
+
+          <div className="pt-2 border-t border-app-border/60">
+            <p className="text-xs text-app-text-muted mb-2">
+              Supprime le contenu du dossier de backup de Pouille (<code className="text-app-text-secondary">/mnt/backup</code> et d'éventuels <code className="text-app-text-secondary">backupDir</code> sous <code className="text-app-text-secondary">/mnt/</code>) : sauvegardes des originaux et logs.
+              Les originaux sauvegardés ne seront plus restaurables. Refusé si un encodage est en cours.
+            </p>
+            <Button
+              variant="outline"
+              disabled={clearingBackup}
+              onClick={async () => {
+                const ok = await confirmAction({
+                  title: 'Vider le backup Pouille ?',
+                  description: 'Supprime définitivement tout le contenu de /mnt/backup dans le conteneur Pouille (originaux sauvegardés + logs). Continuer ?',
+                  confirmLabel: 'Vider le backup',
+                  danger: true,
+                });
+                if (!ok) return;
+                setClearingBackup(true);
+                try {
+                  const res = await api.post<{ deleted: number; dirs: string[] }>('/api/admin/clear-backup');
+                  toast.success(`Backup vidé : ${res.deleted} élément(s) supprimé(s) (${res.dirs.join(', ')})`);
+                } catch (err) {
+                  toast.error(getErrorMessage(err, 'Échec du vidage du backup'));
+                } finally {
+                  setClearingBackup(false);
+                }
+              }}
+              className="gap-2 border-app-border-light"
+            >
+              <Trash2 className="w-4 h-4" />
+              {clearingBackup ? 'Vidage du backup…' : 'Vider le backup Pouille'}
+            </Button>
+          </div>
         </CardContent>
       </Card>
 

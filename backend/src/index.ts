@@ -8,6 +8,7 @@ import { setEncodeConcurrency, setEncodeRateLimit, enqueueSingleVideo, enqueueVi
 import { restoreVideo } from './services/docker';
 import { refreshLibraryWatcher, stopLibraryWatcher, syncWatchers } from './services/watcher';
 import { getEncodeLogSnapshot, subscribeEncodeLog } from './services/encodeLog';
+import { clearPouilleBackup } from './services/pouille';
 
 import './queue/worker';
 import './queue/repair';
@@ -1597,6 +1598,30 @@ app.post('/api/integrity/repair', async (req, res) => {
     } catch (err) {
         console.error('Error queuing repair:', err);
         res.status(500).json({ error: 'Failed to queue repair' });
+    }
+});
+
+// --- Maintenance: vider le dossier de backup Pouille (/mnt/backup + backupDir absolus /mnt/…) ---
+app.post('/api/admin/clear-backup', async (req, res) => {
+    try {
+        const activeEncode = await encodeQueue.getActiveCount();
+        if (activeEncode > 0) {
+            res.status(409).json({ error: 'Impossible de vider le backup pendant un encodage en cours' });
+            return;
+        }
+
+        const profiles = await prisma.compressionProfile.findMany({ select: { backupDir: true } });
+        const dirs = new Set<string>(['/mnt/backup']);
+        for (const p of profiles) {
+            const d = p.backupDir?.trim();
+            if (d && /^\/mnt\/[A-Za-z0-9._/-]+$/.test(d) && !d.includes('..')) dirs.add(d);
+        }
+
+        const result = await clearPouilleBackup(Array.from(dirs));
+        res.json({ success: true, ...result });
+    } catch (err) {
+        console.error('Error clearing Pouille backup:', err);
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to clear backup' });
     }
 });
 

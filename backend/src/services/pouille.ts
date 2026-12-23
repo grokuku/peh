@@ -340,3 +340,23 @@ export async function runStats(filePath: string, timeoutMs = 60_000): Promise<Po
     const res = await runPouille(['stats', filePath], timeoutMs);
     return parsePouilleStats(res.stdout);
 }
+
+/**
+ * Vide les dossiers de backup Pouille (contenu uniquement, pas le dossier).
+ * Restreint par sécurité à des chemins sous /mnt/.
+ */
+export async function clearPouilleBackup(dirs: string[] = ['/mnt/backup']): Promise<{ deleted: number; dirs: string[] }> {
+    const safeDirs = Array.from(new Set(dirs.filter((d) => /^\/mnt\/[A-Za-z0-9._/-]+$/.test(d) && !d.includes('..'))));
+    if (safeDirs.length === 0) safeDirs.push('/mnt/backup');
+
+    const quoted = safeDirs.map((d) => `'${d}'`).join(' ');
+    const script = `count=0; for d in ${quoted}; do if [ -d "$d" ]; then n=$(ls -A "$d" 2>/dev/null | wc -l); count=$((count + n)); rm -rf -- "$d"/* "$d"/.[!.]* "$d"/..?* 2>/dev/null || true; fi; done; echo "$count"`;
+
+    const res = await runPouille(['sh', '-c', script], 10 * 60 * 1000);
+    if (res.exitCode !== 0 && res.exitCode !== 1) {
+        throw new Error(`clear backup failed (exit ${res.exitCode})${res.stderr ? ': ' + res.stderr.slice(0, 500) : ''}`);
+    }
+    const firstInt = res.stdout.match(/^\s*(\d+)\s*$/m);
+    const deleted = firstInt ? parseInt(firstInt[1], 10) : 0;
+    return { deleted, dirs: safeDirs };
+}
