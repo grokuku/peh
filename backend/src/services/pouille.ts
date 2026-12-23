@@ -5,8 +5,30 @@ const execFileAsync = promisify(execFile);
 
 export const POUILLE_CONTAINER = process.env.POUILLE_CONTAINER_NAME || 'Pouille-encoder';
 
+/**
+ * Nettoie la sortie de Pouille des codes ANSI/TTY.
+ *
+ * IMPORTANT : les `\r` ne sont JAMAIS supprimés mais convertis en `\n`.
+ * Pouille tourne dans un TTY (`docker exec -t`) : les lignes de progression
+ * sont réécrites sur place avec `\r`, et les en-têtes de section peuvent être
+ * terminés par `\r`. Supprimer les `\r` collait spinner et en-tête sur une
+ * seule ligne (« | Probing streams ...========== Source video metadata ===== »)
+ * et faisait échouer silencieusement la détection des sections.
+ */
 export function stripAnsi(s: string): string {
-    return s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\r/g, '');
+    return String(s ?? '')
+        // Séquences CSI (couleurs, effacement, curseur) : ESC [ … lettre.
+        .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '')
+        // Mêmes séquences privées (`[?25l`, `[?12l`, `[?25h`) parfois déjà
+        // amputées de leur ESC par `docker exec` : elles ne commencent pas par
+        // une lettre et ne doivent pas rester collées devant un en-tête.
+        .replace(/\[\?[0-9;]*[a-zA-Z]/g, '')
+        // Titres de fenêtre / OSC, jeux de caractères, modes clavier.
+        .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+        .replace(/\x1b[()][A-Za-z0-9]/g, '')
+        .replace(/\x1b[=>]/g, '')
+        // `\r` = séparateur de ligne (TTY), pas un caractère à jeter.
+        .replace(/\r\n?/g, '\n');
 }
 
 /**
@@ -15,13 +37,15 @@ export function stripAnsi(s: string): string {
  * le diagnostic), sur `maxChars` caractères.
  */
 export function cleanPouilleOutput(raw: string, maxChars = 12000): string {
-    const segments = String(raw ?? '').split(/\r\n|\r|\n/);
+    // Normalisation AVANT découpage : `\r` devient `\n` (voir stripAnsi).
+    const segments = stripAnsi(String(raw ?? '')).split('\n');
     const out: string[] = [];
-    const spinnerRe = /^(?:[|/\\-]\s*)?(?:Probing streams|Crop detection|Scanning streams|Extracting streams?|Checking file integrity)\b.*(?:\.\.\.|…)/;
+    // Préfixe de spinner — retiré du début de ligne (le reste est conservé :
+    // une ligne de progression peut être collée devant un en-tête de section).
+    const spinnerRe = /^(?:[|/\\-]\s*)?(?:Probing streams|Crop detection|Scanning streams|Extracting streams?|Checking file integrity)\b[^=]*(?:\.\.\.|…)\s*/;
     for (const seg of segments) {
-        const line = stripAnsi(seg).trim();
+        const line = seg.replace(spinnerRe, '').trim();
         if (!line) continue;
-        if (spinnerRe.test(line)) continue;
         if (/^[|/\\-\s.]+$/.test(line)) continue;
         if (out.length && out[out.length - 1] === line) continue;
         out.push(line);
@@ -58,10 +82,12 @@ export async function runPouille(args: string[], timeoutMs = 120_000): Promise<P
         const rawStderr = String(err?.stderr ?? '');
         const stdout = stripAnsi(rawStdout);
         const stderr = stripAnsi(rawStderr);
-        if (!stdout && !stderr) {
+        const timedOut = !!err?.killed || err?.signal === 'SIGTERM';
+        // Un timeout sans aucune sortie reste un timeout : le caller doit
+        // pouvoir le distinguer d'une erreur de lancement de docker.
+        if (!stdout && !stderr && !timedOut) {
             throw new Error(err?.message || 'Pouille command failed');
         }
-        const timedOut = !!err?.killed || err?.signal === 'SIGTERM';
         return {
             stdout,
             stderr,
@@ -156,15 +182,32 @@ export interface PouilleDryRun {
     wouldRemux: boolean;
     skipped: boolean;
     completed: boolean;
+    /** Le dryrun a dépassé le timeout (sortie partielle — pas une erreur Pouille). */
+    timedOut: boolean;
+    /** Timeout appliqué (ms), pour le message d'erreur. */
+    timeoutMs?: number;
     /** Sortie brute (pour l'historique d'erreurs). */
     rawOutput: string;
 }
 
+/**
+ * Extrait le contenu d'une section `========== <title> ==========`.
+ *
+ * Tolérant : l'en-tête est cherché n'importe où sur la ligne (un spinner TTY
+ * ou un préfixe de curseur peut le précéder), le contenu peut commencer sur
+ * la même ligne, et la section se termine au prochain en-tête `=====`.
+ */
 function extractSection(stdout: string, title: string): string | null {
     const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`=+[ \\t]*${escaped}[ \\t]*=+[ \\t]*\\n([\\s\\S]*?)(?=\\n=+[ \\t]*[^=\\n]+[ \\t]*=+|$)`);
-    const m = stdout.match(re);
-    return m ? m[1] : null;
+    const headerRe = new RegExp(`=+[ \\t]*${escaped}[ \\t]*=+`);
+    const m = headerRe.exec(stdout);
+    if (!m) return null;
+    const after = stdout.slice(m.index + m[0].length);
+    // Saut du seul retour à la ligne terminant l'en-tête (s'il existe) : le
+    // contenu reste intact si l'en-tête est collé à sa première ligne.
+    const body = after.replace(/^[ \t]*\n/, '');
+    const next = body.search(/(?:^|\n)[^\n]*?=+[ \t]*[^=\n]+[ \t]*=+/);
+    return next === -1 ? body : body.slice(0, next);
 }
 
 function parseBitrateLine(section: string): bigint | undefined {
@@ -205,6 +248,7 @@ export function parseDryRun(stdout: string): PouilleDryRun {
         wouldRemux: false,
         skipped: false,
         completed: false,
+        timedOut: false,
         rawOutput: stdout,
     };
 
@@ -312,8 +356,9 @@ export function parseDryRun(stdout: string): PouilleDryRun {
     }
 
     // ── Verdict ──────────────────────────────────────────────────────────────
-    const hasEncodingSettings = /^=+\s*Encoding settings\s*=+/m.test(stdout);
-    const hasRemuxSection = /^=+\s*Remux file\s*=+/m.test(stdout);
+    // Non ancré au début de ligne : un spinner TTY peut précéder l'en-tête.
+    const hasEncodingSettings = /=+\s*Encoding settings\s*=+/.test(stdout);
+    const hasRemuxSection = /=+\s*Remux file\s*=+/.test(stdout);
     result.wouldRemux = hasRemuxSection;
     result.wouldEncode = !result.fatalError && !result.alreadyEncoded && result.filtersPassed && hasEncodingSettings;
     result.skipped = /\bSkipped\s*$/m.test(stdout);
@@ -327,6 +372,16 @@ export interface ScanProfileFlags {
     tagFilter?: string | null;
     maxGrowthRatio?: number | null;
 }
+
+/**
+ * Timeout du dryrun de scan. La sonde (probe) + détection de crop peut être
+ * très longue sur un gros fichier ou un partage réseau lent (shfs) : 180 s
+ * était trop court et produisait une sortie partielle sans métadonnées,
+ * remontée à tort comme « Réponse Pouille illisible ».
+ */
+const SCAN_DRYRUN_TIMEOUT_MS = Number(process.env.POUILLE_SCAN_TIMEOUT_MS) > 0
+    ? Number(process.env.POUILLE_SCAN_TIMEOUT_MS)
+    : 600_000;
 
 /**
  * Run `encode --dryrun` for a file (with optional profile filters).
@@ -346,8 +401,12 @@ export async function runScanDryRun(
         if (profile.maxGrowthRatio != null) args.push('--max-growth-ratio', String(profile.maxGrowthRatio));
     }
     args.push(filePath);
-    const res = await runPouille(args, opts?.timeoutMs ?? 180_000);
-    return parseDryRun(res.stdout);
+    const timeoutMs = opts?.timeoutMs ?? SCAN_DRYRUN_TIMEOUT_MS;
+    const res = await runPouille(args, timeoutMs);
+    const dry = parseDryRun(res.stdout);
+    dry.timedOut = res.timedOut;
+    dry.timeoutMs = timeoutMs;
+    return dry;
 }
 
 /** Run `stats <file>` and parse it (already processed? before/after sizes). */

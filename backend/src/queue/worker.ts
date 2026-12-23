@@ -2,7 +2,7 @@ import { Worker, Job } from 'bullmq';
 import { prisma } from '../config/prisma';
 import fs from 'fs/promises';
 import path from 'path';
-import { runScanDryRun, PouilleDryRun, PouilleMetadata } from '../services/pouille';
+import { runScanDryRun, cleanPouilleOutput, PouilleDryRun, PouilleMetadata } from '../services/pouille';
 import {
     parseProfileIds,
     getOrderedProfiles,
@@ -47,6 +47,31 @@ class ScanFailure extends Error {
         this.name = 'ScanFailure';
         this.details = details;
     }
+}
+
+/**
+ * Échec de scan à partir d'un dryrun inexploitable (ni métadonnées ni statut
+ * « déjà encodé »).
+ * - timeout → message explicite (fichier volumineux / partage lent) au lieu
+ *   du générique « Réponse Pouille illisible » ;
+ * - sinon message Pouille exact (Error: … / Failed) ou générique.
+ * Les détails portent la FIN nettoyée de la sortie brute (spinners TTY
+ * retirés) pour que la page /errors montre la vraie sortie de Pouille.
+ */
+function scanFailureFromDryRun(dry: PouilleDryRun): ScanFailure {
+    const details = cleanPouilleOutput(dry.rawOutput, 12000);
+    if (dry.fatalError) return new ScanFailure(dry.fatalError, details);
+    if (dry.timedOut) {
+        const secs = Math.round((dry.timeoutMs ?? 0) / 1000);
+        return new ScanFailure(
+            `Dryrun Pouille trop long (timeout ${secs > 0 ? secs : '?'} s) — fichier volumineux ou partage lent`,
+            details,
+        );
+    }
+    return new ScanFailure(
+        'Réponse Pouille illisible (aucune métadonnée ni statut déjà-encodé)',
+        details,
+    );
 }
 
 type OrderedProfile = Awaited<ReturnType<typeof getOrderedProfiles>>[number];
@@ -144,10 +169,7 @@ async function analyzeFile({ filePath, stat, existing, library, profiles }: Anal
     const dry: PouilleDryRun = await runScanDryRun(filePath, firstProfile);
 
     if (dry.fatalError || (!dry.metadataPresent && !dry.alreadyEncoded)) {
-        throw new ScanFailure(
-            dry.fatalError || 'Réponse Pouille illisible (aucune métadonnée ni statut déjà-encodé)',
-            dry.rawOutput,
-        );
+        throw scanFailureFromDryRun(dry);
     }
 
     let meta: PouilleMetadata = dry.metadata;
@@ -250,7 +272,12 @@ async function analyzeFile({ filePath, stat, existing, library, profiles }: Anal
                 verdict = dry;
             } else if (profile.brBracket || profile.tagFilter || profile.maxGrowthRatio != null) {
                 const res = await runScanDryRun(filePath, profile);
-                if (res.fatalError) throw new ScanFailure(res.fatalError, res.rawOutput);
+                // Une sortie tronquée (timeout) ne doit pas être lue comme
+                // « filtres OK » : sans métadonnées ni statut déjà encodé, le
+                // verdict de filtre est inconnu → échec explicite.
+                if (res.fatalError || (!res.metadataPresent && !res.alreadyEncoded)) {
+                    throw scanFailureFromDryRun(res);
+                }
                 verdict = res;
             }
 
