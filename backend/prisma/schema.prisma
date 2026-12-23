@@ -105,6 +105,7 @@ model Video {
   
   // Queue Status
   status          String   @default("UNTESTED")
+  isTrailer       Boolean  @default(false) // Bande-annonce/sample détecté (masqué partout dans l'UI)
   matchedProfileId String?
   matchReason     String? // Reason why the video is selected for compression (profile + criteria)
   lastEncodeOutput String? // Pouille Encoder stdout for diagnostics

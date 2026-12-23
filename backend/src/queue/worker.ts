@@ -79,11 +79,20 @@ interface AnalyzeOutcome {
     matched: boolean;
 }
 
-async function persistVideo(existing: ExistingVideoRow | null, data: any): Promise<void> {
+async function persistVideo(existing: ExistingVideoRow | null, data: any): Promise<string> {
     if (existing) {
         await prisma.video.update({ where: { id: existing.id }, data });
-    } else {
-        await prisma.video.create({ data });
+        return existing.id;
+    }
+    const created = await prisma.video.create({ data });
+    return created.id;
+}
+
+async function clearVideoErrors(videoId: string): Promise<void> {
+    try {
+        await prisma.videoError.deleteMany({ where: { videoId } });
+    } catch {
+        // ignore
     }
 }
 
@@ -101,6 +110,36 @@ async function analyzeFile({ filePath, stat, existing, library, profiles }: Anal
     const basename = path.basename(filePath);
     const statsSize = BigInt(stat.size);
     const firstProfile = profiles[0] ?? null;
+
+    // Bande-annonce / sample par nom de fichier : inutile d'appeler Pouille
+    // (et ça évite des erreurs d'analyse sur ces petits fichiers).
+    if (isTrailerByFilename(basename)) {
+        const trailerData: any = {
+            filename: basename,
+            absolutePath: filePath,
+            lastModified: stat.mtime,
+            libraryId: library.id,
+            originalSizeBytes: statsSize,
+            compressedSizeBytes: null,
+            duration: existing?.duration ?? null,
+            width: existing?.width ?? null,
+            height: existing?.height ?? null,
+            bitrate: existing?.bitrate ?? null,
+            videoCodec: existing?.videoCodec ?? null,
+            videoTags: existing?.videoTags ?? null,
+            seriesTitle: existing?.seriesTitle ?? null,
+            status: 'BYPASSED',
+            isTrailer: true,
+            bypassReason: 'Bande-annonce (nom de fichier)',
+            matchedProfileId: null,
+            matchReason: null,
+            encodeError: null,
+            lastEncodeOutput: null,
+        };
+        const trailerId = await persistVideo(existing, trailerData);
+        await clearVideoErrors(trailerId);
+        return { status: 'BYPASSED', matched: false };
+    }
 
     const dry: PouilleDryRun = await runScanDryRun(filePath, firstProfile);
 
@@ -141,6 +180,7 @@ async function analyzeFile({ filePath, stat, existing, library, profiles }: Anal
         encodeError: null,
         lastEncodeOutput: null,
         bypassReason: null,
+        isTrailer: false,
         matchReason: null,
         matchedProfileId: null,
     };
@@ -158,6 +198,7 @@ async function analyzeFile({ filePath, stat, existing, library, profiles }: Anal
         const trailerByDuration = videoData.duration != null && videoData.duration < TRAILER_MAX_DURATION;
         if (trailerByFilename || trailerByDuration) {
             videoData.status = 'BYPASSED';
+            videoData.isTrailer = true;
             videoData.bypassReason = trailerByFilename ? 'Bande-annonce (nom de fichier)' : 'Bande-annonce (durée < 8 min)';
             videoData.compressedSizeBytes = null;
         } else {
@@ -171,7 +212,8 @@ async function analyzeFile({ filePath, stat, existing, library, profiles }: Anal
             }
         }
 
-        await persistVideo(existing, videoData);
+        const processedId = await persistVideo(existing, videoData);
+        if (videoData.isTrailer) await clearVideoErrors(processedId);
         return { status: videoData.status, matched: videoData.status === 'SHOULD_COMPRESS' };
     }
 
@@ -181,9 +223,11 @@ async function analyzeFile({ filePath, stat, existing, library, profiles }: Anal
 
     if (isTrailerByFilename(basename)) {
         videoData.status = 'BYPASSED';
+        videoData.isTrailer = true;
         videoData.bypassReason = 'Bande-annonce (nom de fichier)';
     } else if (videoData.duration != null && videoData.duration < TRAILER_MAX_DURATION) {
         videoData.status = 'BYPASSED';
+        videoData.isTrailer = true;
         videoData.bypassReason = 'Bande-annonce (durée < 8 min)';
     } else {
         let matchedProfile: OrderedProfile | null = null;
@@ -229,7 +273,8 @@ async function analyzeFile({ filePath, stat, existing, library, profiles }: Anal
         }
     }
 
-    await persistVideo(existing, videoData);
+    const freshId = await persistVideo(existing, videoData);
+    if (videoData.isTrailer) await clearVideoErrors(freshId);
     return { status: videoData.status, matched: videoData.status === 'SHOULD_COMPRESS' };
 }
 
@@ -428,6 +473,7 @@ async function runScan(job: Job) {
             },
             data: {
                 status: 'BYPASSED',
+                isTrailer: true,
                 bypassReason: 'Bande-annonce (durée < 8 min)',
                 matchedProfileId: null,
                 matchReason: null,
@@ -447,6 +493,7 @@ async function runScan(job: Job) {
                 },
                 data: {
                     status: 'BYPASSED',
+                    isTrailer: true,
                     bypassReason: 'Bande-annonce (nom de fichier)',
                     matchedProfileId: null,
                     matchReason: null,

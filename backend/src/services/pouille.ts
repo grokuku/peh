@@ -296,6 +296,21 @@ export function parseDryRun(stdout: string): PouilleDryRun {
     }
     result.filtersPassed = result.rejectedReasons.length === 0;
 
+    // Échec réel sans métadonnées (ex. « Error: jq: ... explode input must be a
+    // string » ou terminaison « Failed ») : remonter le message exact au lieu
+    // d'un générique « réponse illisible ».
+    if (!result.metadataPresent && !result.alreadyEncoded && !result.fatalError) {
+        const errLine = stdout
+            .split('\n')
+            .map((l) => l.trim())
+            .find((l) => /^Error\b/.test(l));
+        if (errLine) {
+            result.fatalError = errLine;
+        } else if (/\bFailed\s*$/m.test(stdout)) {
+            result.fatalError = 'Pouille : traitement échoué (Failed)';
+        }
+    }
+
     // ── Verdict ──────────────────────────────────────────────────────────────
     const hasEncodingSettings = /^=+\s*Encoding settings\s*=+/m.test(stdout);
     const hasRemuxSection = /^=+\s*Remux file\s*=+/m.test(stdout);

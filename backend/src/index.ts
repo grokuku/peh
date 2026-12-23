@@ -338,17 +338,18 @@ app.get('/api/libraries', async (req, res) => {
     try {
         const libs = await prisma.library.findMany({
             include: {
-                _count: { select: { videos: true } }
+                _count: { select: { videos: { where: { isTrailer: false } } } }
             }
         });
         
         const sizes = await prisma.video.groupBy({
             by: ['libraryId'],
+            where: { isTrailer: false },
             _sum: { originalSizeBytes: true }
         });
         const compressedSums = await prisma.video.groupBy({
             by: ['libraryId'],
-            where: { compressedSizeBytes: { not: null } },
+            where: { compressedSizeBytes: { not: null }, isTrailer: false },
             _sum: { originalSizeBytes: true, compressedSizeBytes: true },
         });
 
@@ -475,6 +476,7 @@ app.get('/api/videos/search', async (req, res) => {
         }
 
         const where = {
+            isTrailer: false,
             OR: [
                 { filename: { contains: q } },
                 { seriesTitle: { contains: q } },
@@ -573,7 +575,7 @@ app.get('/api/videos/to-compress', async (req, res) => {
         const requestedSort = req.query.sort as string;
         const sort = isEncodeSort(requestedSort) ? requestedSort : await getEncodeSort();
 
-        const where = { status: { in: ['SHOULD_COMPRESS', 'FORCE_COMPRESS'] } };
+        const where = { status: { in: ['SHOULD_COMPRESS', 'FORCE_COMPRESS'] }, isTrailer: false };
         const skip = (page - 1) * rawLimit;
 
         const [total, videos] = await prisma.$transaction([
@@ -615,7 +617,7 @@ app.get('/api/videos/to-compress', async (req, res) => {
 
 app.get('/api/videos', async (req, res) => {
     try {
-        const videos = await prisma.video.findMany({ take: 100 });
+        const videos = await prisma.video.findMany({ where: { isTrailer: false }, take: 100 });
         res.json(serializeBigInt(videos));
     } catch (err) {
         console.error('Error fetching videos:', err);
@@ -641,7 +643,7 @@ app.get('/api/libraries/:id/videos', async (req, res) => {
         const codec = req.query.codec as string;
         const isCompressedStr = req.query.isCompressed as string;
 
-        const where: any = { libraryId: id };
+        const where: any = { libraryId: id, isTrailer: false };
 
         if (search) {
             where.filename = { contains: search };
@@ -674,11 +676,11 @@ app.get('/api/libraries/:id/videos', async (req, res) => {
 
         const [videosByProfile, videosCompressed] = await Promise.all([
     prisma.video.findMany({
-      where: { libraryId: id },
+      where: { libraryId: id, isTrailer: false },
       select: { matchedProfileId: true },
     }),
     prisma.video.findMany({
-      where: { libraryId: id, compressedSizeBytes: { not: null } },
+      where: { libraryId: id, isTrailer: false, compressedSizeBytes: { not: null } },
       select: { originalSizeBytes: true, compressedSizeBytes: true },
     }),
   ]);
@@ -922,10 +924,12 @@ app.get('/api/stats', async (req, res) => {
     try {
         const statusCounts = await prisma.video.groupBy({
             by: ['status'],
+            where: { isTrailer: false },
             _count: { id: true }
         });
 
         const sizeAgg = await prisma.video.aggregate({
+            where: { isTrailer: false },
             _sum: { 
                 originalSizeBytes: true,
                 compressedSizeBytes: true
@@ -938,7 +942,8 @@ app.get('/api/stats', async (req, res) => {
                 compressedSizeBytes: true
             },
             where: { 
-                compressedSizeBytes: { not: null } 
+                compressedSizeBytes: { not: null },
+                isTrailer: false,
             }
         });
 
@@ -977,6 +982,7 @@ app.get('/api/libraries/stats', async (req, res) => {
     try {
         const statusCounts = await prisma.video.groupBy({
             by: ['libraryId', 'status'],
+            where: { isTrailer: false },
             _count: { id: true }
         });
 
@@ -1019,17 +1025,17 @@ app.get('/api/libraries/:id/stats', async (req, res) => {
         
         const statusCounts = await prisma.video.groupBy({
             by: ['status'],
-            where: { libraryId: id },
+            where: { libraryId: id, isTrailer: false },
             _count: { id: true }
         });
 
         const sizeAgg = await prisma.video.aggregate({
-            where: { libraryId: id },
+            where: { libraryId: id, isTrailer: false },
             _sum: { originalSizeBytes: true }
         });
 
         const compressedAgg = await prisma.video.aggregate({
-            where: { libraryId: id, compressedSizeBytes: { not: null } },
+            where: { libraryId: id, compressedSizeBytes: { not: null }, isTrailer: false },
             _sum: { originalSizeBytes: true, compressedSizeBytes: true },
         });
         const origCompressed = compressedAgg._sum.originalSizeBytes || 0n;
@@ -1688,8 +1694,36 @@ app.get('*', (req, res) => {
     res.sendFile(path.join(publicPath, 'index.html'));
 });
 
+async function hideExistingTrailers(): Promise<void> {
+    try {
+        const updated = await prisma.video.updateMany({
+            where: {
+                OR: [
+                    { bypassReason: { startsWith: 'Bande-annonce' } },
+                    { filename: { contains: 'trailer' } },
+                    { filename: { contains: 'sample' } },
+                ],
+            },
+            data: { isTrailer: true },
+        });
+        const trailers = await prisma.video.findMany({ where: { isTrailer: true }, select: { id: true } });
+        const ids = trailers.map(t => t.id);
+        if (ids.length > 0) {
+            await prisma.videoError.deleteMany({ where: { videoId: { in: ids } } }).catch(() => {});
+        }
+        if (updated.count > 0) {
+            console.log(`[Startup] Hidden ${updated.count} existing trailer video(s)`);
+        }
+    } catch (err) {
+        console.error('[Startup] Failed to hide existing trailers:', err);
+    }
+}
+
 app.listen(PORT, () => {
     console.log(`PEH Server listening on port ${PORT}`);
     // Start FS watchers for libraries with watchFs enabled (give Prisma/Redis a moment)
-    setTimeout(() => { syncWatchers().catch(() => {}); }, 3000);
+    setTimeout(() => {
+        syncWatchers().catch(() => {});
+        hideExistingTrailers().catch(() => {});
+    }, 3000);
 });
