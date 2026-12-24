@@ -32,9 +32,29 @@ export function stripAnsi(s: string): string {
 }
 
 /**
+ * Rend une sortie brute lisible sur UNE ligne (séquences de contrôle
+ * échappées) — pour un diagnostic qui, sinon, serait invisible.
+ */
+export function escapeForDiagnostic(raw: string, maxChars = 1000): string {
+    const src = String(raw ?? '').slice(0, maxChars * 4);
+    const escaped = src
+        .replace(/\x1b/g, '\\x1b')
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')
+        .replace(/\t/g, '\\t');
+    if (escaped.length <= maxChars) return escaped;
+    return `${escaped.slice(0, maxChars)}… (+${escaped.length - maxChars} car.)`;
+}
+
+/**
  * Nettoie la sortie brute de Pouille (spinners/progress "Probing streams ...",
  * "Crop detection ...", doublons) et garde la FIN du log (la plus utile pour
  * le diagnostic), sur `maxChars` caractères.
+ *
+ * Ne renvoie JAMAIS une chaîne vide si la sortie brute contenait quelque
+ * chose : une sortie composée uniquement de spinners (cas d'un dryrun qui
+ * n'affiche que la progression avant d'échouer) doit rester diagnosticable —
+ * sinon la page /errors n'affiche aucun détail et l'erreur est muette.
  */
 export function cleanPouilleOutput(raw: string, maxChars = 12000): string {
     // Normalisation AVANT découpage : `\r` devient `\n` (voir stripAnsi).
@@ -51,6 +71,13 @@ export function cleanPouilleOutput(raw: string, maxChars = 12000): string {
         out.push(line);
     }
     const cleaned = out.join('\n');
+    if (!cleaned.trim()) {
+        const rawStr = String(raw ?? '');
+        if (!rawStr.trim()) return '';
+        // Tout a été filtré (spinners seuls) : garder un extrait échappé.
+        const sample = escapeForDiagnostic(rawStr, Math.min(maxChars, 600));
+        return sample ? `[sortie brute (échappée)] ${sample}` : '';
+    }
     if (cleaned.length <= maxChars) return cleaned;
     return '[… début tronqué …]\n' + cleaned.slice(cleaned.length - maxChars);
 }
@@ -166,6 +193,13 @@ export interface PouilleMetadata {
 
 export interface PouilleDryRun {
     fatalError?: string;
+    /**
+     * Origine de `fatalError` : `explicit` = ligne d'erreur émise par Pouille
+     * (`Error:`, `Usage:`, `Traceback`…), `heuristic` = ligne qui ressemble à
+     * une erreur sans l'être formellement (`invalid`, `unknown`, `not found`…).
+     * Un timeout ne doit jamais être masqué par une erreur heuristique.
+     */
+    fatalErrorSource?: 'explicit' | 'heuristic';
     alreadyEncoded: boolean;
     /** encoded = Encoded on…, remuxed = Remuxed on… */
     processedKind?: 'encoded' | 'remuxed';
@@ -186,8 +220,76 @@ export interface PouilleDryRun {
     timedOut: boolean;
     /** Timeout appliqué (ms), pour le message d'erreur. */
     timeoutMs?: number;
-    /** Sortie brute (pour l'historique d'erreurs). */
+    /** Sortie brute (stdout + stderr, pour l'historique d'erreurs). */
     rawOutput: string;
+    /** Longueur (caractères, sortie nettoyée) de stdout — diagnostic. */
+    stdoutLength?: number;
+    /** Longueur (caractères, sortie nettoyée) de stderr — diagnostic. */
+    stderrLength?: number;
+    /** Longueur (caractères) de stdout BRUT (avant stripAnsi) — diagnostic. */
+    rawStdoutLength?: number;
+    /** Longueur (caractères) de stderr BRUT (avant stripAnsi) — diagnostic. */
+    rawStderrLength?: number;
+    /** Code de sortie du processus Pouille (124 = timeout). */
+    exitCode?: number;
+}
+
+// ─── Détection d'une ligne d'erreur dans la sortie (stdout + stderr) ─────────
+
+/**
+ * Préfixes d'erreur explicites (CLI, jq, bash, docker, panic…).
+ */
+const EXPLICIT_ERROR_PREFIX = /^(?:Error|ERROR|Fatal|FATAL|Usage:|Traceback\b|panic:|docker:|jq:|bash:|sh:)/;
+/**
+ * Lignes sans intérêt pour la détection d'erreur : décoration, en-tête de
+ * section, ou ligne de données Pouille (`File: …`, `Size: …`).
+ */
+const ERROR_SCAN_NOISE = /^(?:[=\-_*~.#\s]+|={2,}[^=]+={2,})$/;
+const ERROR_SCAN_DATA = /^(?:File|From|To|Size|Length|Codec|Bitrate|Title|Tags|Duration|Encoder|Nb\.)\s*:/i;
+/** Vocabulaire d'erreur courant (arguments refusés, fichier absent, jq…). */
+const SOFT_ERROR_WORDS = /\b(?:invalid|unknown|unrecognis(?:ed|zed)|unexpected|not found|no such \w+|cannot|can(?:'|\u2019)?t|unable to|failed|denied|refused|missing|is a directory|not a (?:file|directory|tty|terminal)|malformed|ill-?formed|syntax error|unterminated|requires? (?:a|an|the)|must be)\b/i;
+/** « 0 errors », « no error » : pas une erreur. */
+const NEGATED_ERROR = /\b(?:0|no|zero)\s+errors?\b/i;
+
+export interface PouilleErrorLine {
+    line: string;
+    confidence: 'explicit' | 'heuristic';
+}
+
+/**
+ * Cherche la ligne la plus parlante d'une sortie Pouille (stdout + stderr).
+ *
+ * Pouille Encoder est un script (bash/jq) : ses erreurs d'usage ou de fichiers
+ * partent souvent sur **stderr**, pas sur stdout. Sans cette recherche dans le
+ * texte combiné, l'erreur disparaît et le scan conclut « Réponse Pouille
+ * illisible (aucune métadonnée ni statut déjà-encodé) ».
+ *
+ * Trois paliers :
+ *   1. préfixe d'erreur explicite (`Error:`, `Usage:`, `Traceback`…) ;
+ *   2. ligne contenant le mot « error » ;
+ *   3. vocabulaire d'erreur courant (heuristique, à utiliser avec prudence).
+ */
+export function findPouilleErrorLine(text: string): PouilleErrorLine | undefined {
+    const lines = String(text ?? '')
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && !ERROR_SCAN_NOISE.test(l) && !ERROR_SCAN_DATA.test(l));
+
+    const hard = lines.find((l) => EXPLICIT_ERROR_PREFIX.test(l));
+    if (hard) return { line: hard, confidence: 'explicit' };
+
+    const withKeyword = lines.find((l) => /\berror\b/i.test(l) && !NEGATED_ERROR.test(l));
+    if (withKeyword) return { line: withKeyword, confidence: 'explicit' };
+
+    const soft = lines.find((l) => SOFT_ERROR_WORDS.test(l));
+    if (soft) return { line: soft, confidence: 'heuristic' };
+
+    return undefined;
+}
+
+/** Formate une ligne d'erreur détectée ; les heuristiques sont préfixées. */
+function formatErrorLine(found: PouilleErrorLine): string {
+    return found.confidence === 'explicit' ? found.line : `Pouille : ${found.line}`;
 }
 
 /**
@@ -235,17 +337,30 @@ function parseBitrateLine(section: string): bigint | undefined {
  *   ========== Remux file ================= → would remux (filter failure fallback)
  *   ========== Processing file ============
  *   Skipped / Completed (preceded by a random emoji — never parse the emoji)
+ *
+ * `stderr` est OPTIONNEL mais doit être fourni dès qu'on l'a : Pouille (script
+ * bash/jq) écrit ses erreurs d'argument ou de fichier sur stderr. Le texte
+ * analysé et `rawOutput` couvrent donc les DEUX flux (stdout d'abord, stderr
+ * ensuite) : les en-têtes de section sont trouvés dans stdout avant, et les
+ * lignes de stderr placées après ne peuvent pas casser la détection.
  */
-export function parseDryRun(stdout: string): PouilleDryRun {
-    const safeStdout = String(stdout ?? '');
+export function parseDryRun(stdout: string, stderr = '', exitCode?: number): PouilleDryRun {
+    const out = String(stdout ?? '');
+    const err = String(stderr ?? '');
+    const combined = err.trim() ? `${out}\n${err}` : out;
     try {
-        return parseDryRunUnsafe(safeStdout);
-    } catch (err) {
+        const result = parseDryRunUnsafe(combined, exitCode);
+        result.stdoutLength = out.length;
+        result.stderrLength = err.length;
+        result.exitCode = exitCode;
+        return result;
+    } catch (e) {
         // Filet de sécurité : une exception de parsing ne doit JAMAIS remonter
         // dans le worker (elle mettrait le fichier — et toute la bibliothèque —
         // en ERROR sans message exploitable).
         return {
-            fatalError: `Sortie Pouille illisible (analyse impossible) : ${err instanceof Error ? err.message : String(err)}`,
+            fatalError: `Sortie Pouille illisible (analyse impossible) : ${e instanceof Error ? e.message : String(e)}`,
+            fatalErrorSource: 'explicit',
             alreadyEncoded: false,
             metadata: {},
             metadataPresent: false,
@@ -258,12 +373,16 @@ export function parseDryRun(stdout: string): PouilleDryRun {
             skipped: false,
             completed: false,
             timedOut: false,
-            rawOutput: safeStdout,
+            rawOutput: combined,
+            stdoutLength: out.length,
+            stderrLength: err.length,
+            exitCode,
         };
     }
 }
 
-function parseDryRunUnsafe(stdout: string): PouilleDryRun {
+/** `text` = sortie combinée stdout + stderr (voir parseDryRun). */
+function parseDryRunUnsafe(text: string, exitCode?: number): PouilleDryRun {
     const result: PouilleDryRun = {
         alreadyEncoded: false,
         metadata: {},
@@ -277,22 +396,25 @@ function parseDryRunUnsafe(stdout: string): PouilleDryRun {
         skipped: false,
         completed: false,
         timedOut: false,
-        rawOutput: stdout,
+        rawOutput: text,
     };
 
-    const preparing = extractSection(stdout, 'Preparing work');
-    const hasFileLine = !!(preparing && /^File:\s+/m.test(preparing));
+    const preparing = extractSection(text, 'Preparing work');
+    const hasFileLine = !!(preparing && /^[ \t]*File:\s+/m.test(preparing));
 
     // Fatal error (Pouille exits 0 even on "File not found")
-    const notFound = stdout.match(/^Error[^\n]*File not found[^\n]*$/mi);
+    const notFound = text.match(/^Error[^\n]*File not found[^\n]*$/mi);
     if (notFound) {
         result.fatalError = notFound[0].trim();
+        result.fatalErrorSource = 'explicit';
     } else if (!hasFileLine) {
-        const errLine = stdout
-            .split('\n')
-            .map((l) => l.trim())
-            .find((l) => /^Error\b/.test(l));
-        if (errLine) result.fatalError = errLine;
+        // Sortie sans section exploitable (erreur CLI sur stderr, argument
+        // refusé, fichier absent…) : remonter la ligne d'erreur trouvée.
+        const found = findPouilleErrorLine(text);
+        if (found) {
+            result.fatalError = formatErrorLine(found);
+            result.fatalErrorSource = found.confidence;
+        }
     }
 
     if (preparing) {
@@ -300,8 +422,9 @@ function parseDryRunUnsafe(stdout: string): PouilleDryRun {
         result.toBytes = parseSizeMatch(preparing, 'To');
         // Fichier déjà traité par Pouille : soit encodé (`Encoded on:`), soit
         // seulement remuxé (`Remuxed on:` — cas d'un remux seul ou d'un
-        // fallback après échec de filtre/ratio).
-        const processedOnMatch = preparing.match(/^(?:Encoded|Remuxed) on:\s*(.+)$/m);
+        // fallback après échec de filtre/ratio). Indentation tolérée : Pouille
+        // (TTY) peut précéder la ligne d'espaces ou d'un spinner.
+        const processedOnMatch = preparing.match(/^[ \t]*(?:Encoded|Remuxed) on:?[ \t]*(.+)$/m);
         if (processedOnMatch) {
             result.alreadyEncoded = true;
             result.encodedOn = processedOnMatch[1].trim();
@@ -310,22 +433,23 @@ function parseDryRunUnsafe(stdout: string): PouilleDryRun {
     }
 
     // Repli : si la section « Preparing work » n'a pas pu être extraite
-    // (en-tête abîmé par le TTY), le statut « déjà traité » est cherché dans
-    // toute la sortie. Sans ce repli, un fichier déjà encodé/remuxé repartirait
-    // en « Réponse Pouille illisible » alors que son statut est bien présent.
-    if (!result.alreadyEncoded && !preparing) {
-        const fallbackOnMatch = stdout.match(/^(?:Encoded|Remuxed) on:\s*(.+)$/m);
+    // (en-tête abîmé par le TTY) — ou si son contenu a été tronqué avant la
+    // ligne de statut — le statut « déjà traité » est cherché dans toute la
+    // sortie. Sans ce repli, un fichier déjà encodé/remuxé repartirait en
+    // « Réponse Pouille illisible » alors que son statut est bien présent.
+    if (!result.alreadyEncoded) {
+        const fallbackOnMatch = text.match(/^[ \t]*(?:Encoded|Remuxed) on:?[ \t]*(.+)$/m);
         if (fallbackOnMatch) {
             result.alreadyEncoded = true;
             result.encodedOn = fallbackOnMatch[1].trim();
             result.processedKind = fallbackOnMatch[0].trim().toLowerCase().startsWith('remuxed') ? 'remuxed' : 'encoded';
-            result.fromBytes = parseSizeMatch(stdout, 'From');
-            result.toBytes = parseSizeMatch(stdout, 'To');
+            result.fromBytes = result.fromBytes ?? parseSizeMatch(text, 'From');
+            result.toBytes = result.toBytes ?? parseSizeMatch(text, 'To');
         }
     }
 
     // ── Source video metadata ────────────────────────────────────────────────
-    const metaSection = extractSection(stdout, 'Source video metadata');
+    const metaSection = extractSection(text, 'Source video metadata');
     if (metaSection) {
         result.metadataPresent = true;
         const meta: PouilleMetadata = {};
@@ -339,28 +463,28 @@ function parseDryRunUnsafe(stdout: string): PouilleDryRun {
             meta.height = parseInt(resM[2], 10);
         }
 
-        const codecM = metaSection.match(/^Codec:\s+([A-Za-z0-9_-]+)/m);
+        const codecM = metaSection.match(/^[ \t]*Codec:\s+([A-Za-z0-9_-]+)/m);
         if (codecM) meta.videoCodec = codecM[1].toLowerCase();
 
         meta.bitrate = parseBitrateLine(metaSection);
 
-        const tagsM = metaSection.match(/^Tags:\s+(.+)$/m);
+        const tagsM = metaSection.match(/^[ \t]*Tags:\s+(.+)$/m);
         if (tagsM) meta.tags = tagsM[1].trim();
 
-        const fileSizeM = metaSection.match(/^Size:\s+([\d.,]+)\s*([KMGTP]?)(?:B|i|Bi|B?i)?$/m);
+        const fileSizeM = metaSection.match(/^[ \t]*Size:\s+([\d.,]+)\s*([KMGTP]?)(?:B|i|Bi|B?i)?$/m);
         if (fileSizeM) {
             const bytes = parseBinarySize(fileSizeM[1], fileSizeM[2]);
             if (bytes !== undefined) meta.sizeBytes = BigInt(Math.round(bytes));
         }
 
-        const titleM = stdout.match(/^Title:\s+(.+)$/m);
+        const titleM = text.match(/^[ \t]*Title:\s+(.+)$/m);
         if (titleM) meta.title = titleM[1].trim();
 
         result.metadata = meta;
     }
 
     // ── Filters ──────────────────────────────────────────────────────────────
-    const filterSection = extractSection(stdout, 'Validating filters');
+    const filterSection = extractSection(text, 'Validating filters');
     if (filterSection) {
         let current = '';
         for (const rawLine of filterSection.split('\n')) {
@@ -384,30 +508,94 @@ function parseDryRunUnsafe(stdout: string): PouilleDryRun {
     result.filtersPassed = result.rejectedReasons.length === 0;
 
     // Échec réel sans métadonnées (ex. « Error: jq: ... explode input must be a
-    // string » ou terminaison « Failed ») : remonter le message exact au lieu
-    // d'un générique « réponse illisible ».
+    // string », argument refusé sur stderr, terminaison « Failed ») : remonter
+    // le message exact au lieu d'un générique « réponse illisible ».
     if (!result.metadataPresent && !result.alreadyEncoded && !result.fatalError) {
-        const errLine = stdout
-            .split('\n')
-            .map((l) => l.trim())
-            .find((l) => /^Error\b/.test(l));
-        if (errLine) {
-            result.fatalError = errLine;
-        } else if (/\bFailed\s*$/m.test(stdout)) {
+        const found = findPouilleErrorLine(text);
+        if (found) {
+            result.fatalError = formatErrorLine(found);
+            result.fatalErrorSource = found.confidence;
+        } else if (/\bFailed\s*$/m.test(text)) {
             result.fatalError = 'Pouille : traitement échoué (Failed)';
+            result.fatalErrorSource = 'heuristic';
+        } else if (exitCode != null && exitCode !== 0) {
+            // Code de sortie non nul sans message : ne pas laisser le scan
+            // conclure à un générique muet — dire au moins le code.
+            result.fatalError = `Pouille a échoué (code de sortie ${exitCode}) sans message exploitable`;
+            result.fatalErrorSource = 'heuristic';
         }
+    }
+
+    // Une « erreur » seulement heuristique (ligne contenant « not found »,
+    // « failed »… dans un bruit de sortie) ne doit jamais disqualifier une
+    // sortie qui porte de vraies métadonnées ou un statut déjà-traité.
+    if (result.fatalErrorSource === 'heuristic' && (result.metadataPresent || result.alreadyEncoded)) {
+        result.fatalError = undefined;
+        result.fatalErrorSource = undefined;
     }
 
     // ── Verdict ──────────────────────────────────────────────────────────────
     // Non ancré au début de ligne : un spinner TTY peut précéder l'en-tête.
-    const hasEncodingSettings = /=+\s*Encoding settings\s*=+/.test(stdout);
-    const hasRemuxSection = /=+\s*Remux file\s*=+/.test(stdout);
+    const hasEncodingSettings = /=+\s*Encoding settings\s*=+/.test(text);
+    const hasRemuxSection = /=+\s*Remux file\s*=+/.test(text);
     result.wouldRemux = hasRemuxSection;
     result.wouldEncode = !result.fatalError && !result.alreadyEncoded && result.filtersPassed && hasEncodingSettings;
-    result.skipped = /\bSkipped\s*$/m.test(stdout);
-    result.completed = /\bCompleted\s*$/m.test(stdout);
+    result.skipped = /\bSkipped\s*$/m.test(text);
+    result.completed = /\bCompleted\s*$/m.test(text);
 
     return result;
+}
+
+export interface DryRunFailureInfo {
+    message: string;
+    details: string;
+}
+
+/**
+ * Traduit un dryrun inexploitable (ni métadonnées ni statut « déjà traité »)
+ * en message + détails pour l'historique d'erreurs.
+ *
+ * - erreur Pouille explicite/heuristique → sa ligne exacte ;
+ * - timeout → message dédié (fichier volumineux / partage lent) ;
+ * - sortie VIDE → le dire clairement (exit + tailles des flux) : c'est un
+ *   symptôme en soi (commande sans sortie, TTY, conteneur) et le générique
+ *   « Réponse Pouille illisible » ne permettait aucun diagnostic ;
+ * - sinon générique + fin de la sortie nettoyée + tailles des flux.
+ *
+ * Les `details` ne sont JAMAIS vides : la page /errors n'affiche le bloc
+ * « Détails / sortie » que s'ils sont non vides, et une erreur muette est
+ * indiagnosticable.
+ */
+export function describeDryRunFailure(dry: PouilleDryRun): DryRunFailureInfo {
+    const details = cleanPouilleOutput(dry.rawOutput, 12000);
+    // Une erreur EXPLICITE de Pouille passe avant tout ; une erreur seulement
+    // heuristique ne doit jamais masquer un timeout (vraie cause).
+    if (dry.fatalError && dry.fatalErrorSource !== 'heuristic') return { message: dry.fatalError, details };
+    if (dry.timedOut) {
+        const secs = Math.round((dry.timeoutMs ?? 0) / 1000);
+        return {
+            message: `Dryrun Pouille trop long (timeout ${secs > 0 ? secs : '?'} s) — fichier volumineux ou partage lent`,
+            details,
+        };
+    }
+    if (dry.fatalError) return { message: dry.fatalError, details };
+    const rawOut = dry.rawStdoutLength ?? dry.stdoutLength ?? 0;
+    const rawErr = dry.rawStderrLength ?? dry.stderrLength ?? 0;
+    const flow = `exit ${dry.exitCode ?? '?'}, stdout ${rawOut} o, stderr ${rawErr} o`;
+    if (rawOut === 0 && rawErr === 0) {
+        return {
+            message: 'Réponse Pouille illisible (aucune métadonnée ni statut déjà-encodé)'
+                + ` — sortie Pouille VIDE (${flow}) : la commande n'a rien écrit (TTY, conteneur ou argument refusé silencieusement)`,
+            details: details || `Pouille n'a produit aucune sortie (${flow}).`,
+        };
+    }
+    const tail = cleanPouilleOutput(dry.rawOutput, 400).replace(/\s*\n\s*/g, ' | ');
+    return {
+        message: 'Réponse Pouille illisible (aucune métadonnée ni statut déjà-encodé)'
+            + ` — ${flow}`
+            + (tail ? ` — fin de sortie : ${tail}` : ' — sortie non exploitable après nettoyage'),
+        details: details || `Sortie Pouille non exploitable (${flow}).`,
+    };
 }
 
 export interface ScanProfileFlags {
@@ -446,16 +634,45 @@ export async function runScanDryRun(
     args.push(filePath);
     const timeoutMs = opts?.timeoutMs ?? SCAN_DRYRUN_TIMEOUT_MS;
     const res = await runPouille(args, timeoutMs);
-    const dry = parseDryRun(res.stdout);
+    // stdout ET stderr : Pouille est un script bash/jq, ses erreurs d'argument
+    // ou de fichier partent sur stderr. Les ignorer faisait conclure au
+    // générique « Réponse Pouille illisible » alors que l'erreur était connue.
+    const dry = parseDryRun(res.stdout, res.stderr, res.exitCode);
     dry.timedOut = res.timedOut;
     dry.timeoutMs = timeoutMs;
+    dry.rawStdoutLength = res.rawStdout.length;
+    dry.rawStderrLength = res.rawStderr.length;
+    // Un timeout est la vraie cause : une « erreur » seulement heuristique
+    // (ligne contenant « missing », « failed »… dans une sortie partielle) ne
+    // doit pas masquer le message de timeout.
+    if (dry.timedOut && dry.fatalErrorSource === 'heuristic') {
+        dry.fatalError = undefined;
+        dry.fatalErrorSource = undefined;
+    }
+    // En-tête de diagnostic en tête de la sortie conservée (page /errors,
+    // logs worker) : commande, code de sortie, taille des deux flux.
+    const header = `[Pouille] encode --dryrun · exit ${res.exitCode}${dry.timedOut ? ' (timeout)' : ''}`
+        + ` · stdout ${res.rawStdout.length} o · stderr ${res.rawStderr.length} o`;
+    let body = dry.rawOutput;
+    // Si le nettoyage ne laisse AUCUN contenu (spinners seuls), la sortie brute
+    // échappée est ajoutée : sinon la page /errors n'afficherait que notre
+    // en-tête et rien de ce que Pouille a réellement écrit.
+    const rawBoth = res.rawStdout + (res.rawStderr ? `\n${res.rawStderr}` : '');
+    const cleanedBody = cleanPouilleOutput(body, 12000);
+    if (rawBoth.trim() && (!cleanedBody.trim() || cleanedBody.startsWith('[sortie brute (échappée)]'))) {
+        const sample = escapeForDiagnostic(rawBoth, 600);
+        if (sample) body = `${body.trim()}\n[sortie brute (échappée)] ${sample}`.trim();
+    }
+    dry.rawOutput = body ? `${header}\n${body}` : header;
     return dry;
 }
 
 /** Run `stats <file>` and parse it (already processed? before/after sizes). */
 export async function runStats(filePath: string, timeoutMs = 60_000): Promise<PouilleStats> {
     const res = await runPouille(['stats', filePath], timeoutMs);
-    return parsePouilleStats(res.stdout);
+    // stderr inclus : si le binaire écrit tout sur stderr, les stats restent
+    // lisibles (mêmes motifs, aucune section à casser ici).
+    return parsePouilleStats(res.stderr.trim() ? `${res.stdout}\n${res.stderr}` : res.stdout);
 }
 
 /**

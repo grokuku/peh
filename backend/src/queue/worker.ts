@@ -2,7 +2,7 @@ import { Worker, Job } from 'bullmq';
 import { prisma } from '../config/prisma';
 import fs from 'fs/promises';
 import path from 'path';
-import { runScanDryRun, cleanPouilleOutput, PouilleDryRun, PouilleMetadata } from '../services/pouille';
+import { runScanDryRun, cleanPouilleOutput, describeDryRunFailure, PouilleDryRun, PouilleMetadata } from '../services/pouille';
 import {
     parseProfileIds,
     getOrderedProfiles,
@@ -52,26 +52,15 @@ class ScanFailure extends Error {
 /**
  * Échec de scan à partir d'un dryrun inexploitable (ni métadonnées ni statut
  * « déjà encodé »).
- * - timeout → message explicite (fichier volumineux / partage lent) au lieu
- *   du générique « Réponse Pouille illisible » ;
- * - sinon message Pouille exact (Error: … / Failed) ou générique.
- * Les détails portent la FIN nettoyée de la sortie brute (spinners TTY
- * retirés) pour que la page /errors montre la vraie sortie de Pouille.
+ *
+ * Le message et les détails (fin de la sortie nettoyée, stdout + stderr) sont
+ * construits par `describeDryRunFailure` (service pouille, testable sans DB) :
+ * timeout, erreur Pouille exacte, sortie vide ou sortie inexploitable ont
+ * chacun un message explicite — jamais un générique muet.
  */
 function scanFailureFromDryRun(dry: PouilleDryRun): ScanFailure {
-    const details = cleanPouilleOutput(dry.rawOutput, 12000);
-    if (dry.fatalError) return new ScanFailure(dry.fatalError, details);
-    if (dry.timedOut) {
-        const secs = Math.round((dry.timeoutMs ?? 0) / 1000);
-        return new ScanFailure(
-            `Dryrun Pouille trop long (timeout ${secs > 0 ? secs : '?'} s) — fichier volumineux ou partage lent`,
-            details,
-        );
-    }
-    return new ScanFailure(
-        'Réponse Pouille illisible (aucune métadonnée ni statut déjà-encodé)',
-        details,
-    );
+    const { message, details } = describeDryRunFailure(dry);
+    return new ScanFailure(message, details);
 }
 
 type OrderedProfile = Awaited<ReturnType<typeof getOrderedProfiles>>[number];
