@@ -45,6 +45,7 @@ function StatusBadge({ v }: { v: SearchVideo }) {
   switch (v.status) {
     case 'UNTESTED': return <Badge title={title} className={`${cls} bg-muted/50 text-app-text-muted border-app-border-light`}>En attente scan</Badge>;
     case 'SIZE_OK': return <Badge title={title} className={`${cls} bg-app-success/20 text-app-success border-app-success/30`}><CheckCircle className="w-3 h-3 mr-1" />Taille OK</Badge>;
+    case 'NO_PROFILE': return <Badge title={title} className={`${cls} bg-muted/50 text-app-text-muted border-app-border-light`}><AlertCircle className="w-3 h-3 mr-1" />Aucun profil</Badge>;
     case 'SHOULD_COMPRESS': return <Badge title={title} className={`${cls} bg-app-warning/20 text-app-warning border-app-warning/30`}><AlertCircle className="w-3 h-3 mr-1" />À compresser</Badge>;
     case 'COMPRESSING': return <Badge title={title} className={`${cls} bg-primary/20 text-primary border-primary/30`}><Loader2 className="w-3 h-3 mr-1 animate-spin" />En cours</Badge>;
     case 'BYPASSED': return <Badge title={title} className={`${cls} bg-muted/50 text-app-text-muted border-app-border-light`}><Ban className="w-3 h-3 mr-1" />Bypassée</Badge>;

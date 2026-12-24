@@ -35,6 +35,7 @@ export function Dashboard({ libraries, globalStats, isLoading, onEnqueue, onPage
   // Stats from backend
   const pendingVideos = globalStats.UNTESTED + globalStats.SHOULD_COMPRESS + globalStats.FORCE_COMPRESS;
   const compressedVideos = globalStats.SIZE_OK;
+  const noProfileVideos = globalStats.NO_PROFILE ?? 0;
   const bypassedVideos = globalStats.BYPASSED;
   const compressingVideos = globalStats.COMPRESSING;
   const errorVideos = globalStats.ERROR;
@@ -181,7 +182,7 @@ export function Dashboard({ libraries, globalStats, isLoading, onEnqueue, onPage
               )}
 
               {/* Status grid */}
-              <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+              <div className="grid grid-cols-2 md:grid-cols-6 gap-4">
                 <div className="bg-muted/50 rounded-lg p-3 text-center">
                   <div className="text-2xl font-bold text-app-text-muted">{globalStats.UNTESTED}</div>
                   <div className="text-xs text-app-text-muted/80">Non scanné</div>
@@ -197,6 +198,10 @@ export function Dashboard({ libraries, globalStats, isLoading, onEnqueue, onPage
                 <div className="bg-muted/50 rounded-lg p-3 text-center">
                   <div className="text-2xl font-bold text-app-success">{compressedVideos}</div>
                   <div className="text-xs text-app-text-muted/80">Taille OK / Terminées</div>
+                </div>
+                <div className="bg-muted/50 rounded-lg p-3 text-center">
+                  <div className="text-2xl font-bold text-app-text-muted">{noProfileVideos}</div>
+                  <div className="text-xs text-app-text-muted/80">Aucun profil</div>
                 </div>
                 <div className="bg-muted/50 rounded-lg p-3 text-center">
                   <div className="text-2xl font-bold text-app-text-muted/80">{bypassedVideos}</div>

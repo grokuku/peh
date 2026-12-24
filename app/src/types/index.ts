@@ -66,7 +66,7 @@ export interface Library {
 }
 
 // Video status must match backend Prisma schema values exactly
-export type VideoStatus = 'UNTESTED' | 'SIZE_OK' | 'SHOULD_COMPRESS' | 'COMPRESSING' | 'BYPASSED' | 'FORCE_COMPRESS' | 'ERROR';
+export type VideoStatus = 'UNTESTED' | 'SIZE_OK' | 'NO_PROFILE' | 'SHOULD_COMPRESS' | 'COMPRESSING' | 'BYPASSED' | 'FORCE_COMPRESS' | 'ERROR';
 
 export interface Video {
   id: string;
@@ -120,6 +120,7 @@ export interface GlobalStats {
   total: number;
   UNTESTED: number;
   SIZE_OK: number;
+  NO_PROFILE: number;
   SHOULD_COMPRESS: number;
   COMPRESSING: number;
   BYPASSED: number;
@@ -134,6 +135,7 @@ export interface LibraryStats {
   total: number;
   UNTESTED: number;
   SIZE_OK: number;
+  NO_PROFILE: number;
   SHOULD_COMPRESS: number;
   COMPRESSING: number;
   BYPASSED: number;

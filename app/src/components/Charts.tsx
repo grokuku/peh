@@ -18,6 +18,7 @@ export function StatusDonut({ stats }: { stats: GlobalStats }) {
 
   const hasData = [
     stats.SIZE_OK,
+    stats.NO_PROFILE,
     stats.SHOULD_COMPRESS + stats.FORCE_COMPRESS,
     stats.COMPRESSING,
     stats.UNTESTED,
@@ -30,6 +31,7 @@ export function StatusDonut({ stats }: { stats: GlobalStats }) {
     if (!host) return;
     const slices = [
       { label: 'Taille OK / Compressées', value: stats.SIZE_OK, color: cssVarColor('--app-success') },
+      { label: 'Aucun profil', value: stats.NO_PROFILE ?? 0, color: cssVarColor('--app-text-faint') },
       { label: 'À compresser', value: stats.SHOULD_COMPRESS + stats.FORCE_COMPRESS, color: cssVarColor('--app-warning') },
       { label: 'En cours', value: stats.COMPRESSING, color: cssVarColor('--primary') },
       { label: 'Non scanné', value: stats.UNTESTED, color: cssVarColor('--app-text-muted') },
@@ -55,7 +57,7 @@ export function StatusDonut({ stats }: { stats: GlobalStats }) {
     if (!handleRef.current) handleRef.current = HolafCharts.pie(host, options);
     else handleRef.current.update(options);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stats.SIZE_OK, stats.SHOULD_COMPRESS, stats.FORCE_COMPRESS, stats.COMPRESSING, stats.UNTESTED, stats.BYPASSED, stats.ERROR, theme]);
+  }, [stats.SIZE_OK, stats.NO_PROFILE, stats.SHOULD_COMPRESS, stats.FORCE_COMPRESS, stats.COMPRESSING, stats.UNTESTED, stats.BYPASSED, stats.ERROR, theme]);
 
   useEffect(() => () => {
     handleRef.current?.destroy();

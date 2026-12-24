@@ -39,6 +39,75 @@ function parseProfileIds(raw: string): string[] {
     }
 }
 
+// --- Auto-rematch helpers (profils / bibliothèques) ---
+// Champs de profil qui influencent le matching d'un fichier (une modification
+// de l'un d'eux doit déclencher un rematch des bibliothèques qui l'utilisent).
+const PROFILE_MATCHING_FIELDS = [
+    'type',
+    'minDuration',
+    'maxDuration',
+    'minResolution',
+    'maxResolution',
+    'minSize',
+    'maxSize',
+    'brBracket',
+    'tagFilter',
+    'maxGrowthRatio',
+    'forceEncode',
+] as const;
+
+function didProfileMatchingChange(existing: Record<string, any>, patch: Record<string, any>): boolean {
+    return PROFILE_MATCHING_FIELDS.some((field) => {
+        if (patch[field] === undefined) return false;
+        return (existing[field] ?? null) !== (patch[field] ?? null);
+    });
+}
+
+/** Vrai si un job de rematch est déjà en attente ou en cours pour cette bibliothèque. */
+async function hasPendingRematchJob(libraryId: string): Promise<boolean> {
+    const [active, waiting] = await Promise.all([
+        scanQueue.getActive(),
+        scanQueue.getWaiting(),
+    ]);
+    return [...active, ...waiting].some(
+        (job) => job.data?.libraryId === libraryId && job.data?.rematch === true,
+    );
+}
+
+/**
+ * Enfile un rematch (recalcul des profils sans parcours FS) pour une bibliothèque,
+ * en évitant les doublons (job rematch déjà en attente/actif).
+ */
+async function queueRematchForLibrary(libraryId: string, libraryName: string, reason: string): Promise<boolean> {
+    try {
+        if (await hasPendingRematchJob(libraryId)) {
+            console.log(`[Rematch] Already pending for library ${libraryName} (${libraryId}) — skip (${reason})`);
+            return false;
+        }
+        await scanQueue.add('scan-library', { libraryId, rematch: true });
+        console.log(`Auto-rematch queued for library ${libraryName} (${libraryId}) — ${reason}`);
+        return true;
+    } catch (err) {
+        console.error(`[Rematch] Failed to queue auto-rematch for library ${libraryId}:`, err);
+        return false;
+    }
+}
+
+/** Enfile un rematch pour toutes les bibliothèques dont profileIds contient le profil. */
+async function queueRematchForLibrariesUsingProfile(profileId: string, actionLabel: string): Promise<void> {
+    try {
+        const libraries = await prisma.library.findMany({
+            select: { id: true, name: true, profileIds: true },
+        });
+        for (const library of libraries) {
+            if (!parseProfileIds(library.profileIds).includes(profileId)) continue;
+            await queueRematchForLibrary(library.id, library.name, `profile ${profileId} ${actionLabel}`);
+        }
+    } catch (err) {
+        console.error(`[Rematch] Failed to find libraries using profile ${profileId}:`, err);
+    }
+}
+
 // ========== Zod Validation Schemas ==========
 
 // Validate bitrate bracket format
@@ -311,10 +380,19 @@ app.put('/api/profiles/:id', async (req, res) => {
             return;
         }
         const { id } = req.params;
+        const existing = await prisma.compressionProfile.findUnique({ where: { id } });
+        if (!existing) {
+            res.status(404).json({ error: 'Profile not found' });
+            return;
+        }
         const profile = await prisma.compressionProfile.update({
             where: { id },
             data: parsed.data,
         });
+        // Un changement de critères de matching impacte les bibliothèques qui utilisent ce profil.
+        if (didProfileMatchingChange(existing, parsed.data)) {
+            await queueRematchForLibrariesUsingProfile(id, 'changed');
+        }
         res.json(profile);
     } catch (err) {
         console.error('Error updating profile:', err);
@@ -325,7 +403,20 @@ app.put('/api/profiles/:id', async (req, res) => {
 app.delete('/api/profiles/:id', async (req, res) => {
     try {
         const { id } = req.params;
+        const existing = await prisma.compressionProfile.findUnique({ where: { id }, select: { id: true } });
+        if (!existing) {
+            res.status(404).json({ error: 'Profile not found' });
+            return;
+        }
+        // Bibliothèques référencant ce profil : à recalculer après suppression.
+        const libraries = await prisma.library.findMany({
+            select: { id: true, name: true, profileIds: true },
+        });
+        const referencing = libraries.filter((lib) => parseProfileIds(lib.profileIds).includes(id));
         await prisma.compressionProfile.delete({ where: { id } });
+        for (const library of referencing) {
+            await queueRematchForLibrary(library.id, library.name, `profile ${id} deleted`);
+        }
         res.json({ success: true });
     } catch (err) {
         console.error('Error deleting profile:', err);
@@ -421,6 +512,7 @@ app.put('/api/libraries/:id', async (req, res) => {
             res.status(400).json({ error: 'Library path is outside the allowed root directory' });
             return;
         }
+        const existing = await prisma.library.findUnique({ where: { id }, select: { profileIds: true } });
         const updateData: any = { ...data };
         if (data.profileIds !== undefined) {
             updateData.profileIds = JSON.stringify(data.profileIds);
@@ -428,11 +520,17 @@ app.put('/api/libraries/:id', async (req, res) => {
         if (data.description === null) {
             updateData.description = null;
         }
+        const profilesChanged = data.profileIds !== undefined
+            && JSON.stringify(parseProfileIds(existing?.profileIds ?? '[]')) !== JSON.stringify(data.profileIds);
         const lib = await prisma.library.update({
             where: { id },
             data: updateData,
         });
         refreshLibraryWatcher(id).catch(() => {});
+        // Les profils assignés (ou leur ordre waterfall) ont changé : recalcul auto.
+        if (profilesChanged) {
+            await queueRematchForLibrary(id, lib.name, 'profiles changed');
+        }
         res.json({ ...lib, profileIds: parseProfileIds(lib.profileIds) });
     } catch (err) {
         console.error('Error updating library:', err);
@@ -951,6 +1049,7 @@ app.get('/api/stats', async (req, res) => {
             total: 0,
             UNTESTED: 0,
             SIZE_OK: 0,
+            NO_PROFILE: 0,
             SHOULD_COMPRESS: 0,
             COMPRESSING: 0,
             BYPASSED: 0,
@@ -993,6 +1092,7 @@ app.get('/api/libraries/stats', async (req, res) => {
                 total: 0,
                 UNTESTED: 0,
                 SIZE_OK: 0,
+                NO_PROFILE: 0,
                 SHOULD_COMPRESS: 0,
                 COMPRESSING: 0,
                 BYPASSED: 0,
@@ -1046,6 +1146,7 @@ app.get('/api/libraries/:id/stats', async (req, res) => {
             total: 0,
             UNTESTED: 0,
             SIZE_OK: 0,
+            NO_PROFILE: 0,
             SHOULD_COMPRESS: 0,
             COMPRESSING: 0,
             BYPASSED: 0,
@@ -1719,11 +1820,32 @@ async function hideExistingTrailers(): Promise<void> {
     }
 }
 
+/**
+ * Migration de démarrage : les lignes jamais compressées restées `SIZE_OK`
+ * (ancien sens « aucun profil ne correspond ») passent en `NO_PROFILE`.
+ * `SIZE_OK` reste réservé aux fichiers déjà traités par Pouille et conformes.
+ */
+async function migrateLegacySizeOkToNoProfile(): Promise<void> {
+    try {
+        const updated = await prisma.video.updateMany({
+            where: { status: 'SIZE_OK', compressedSizeBytes: null, isTrailer: false },
+            data: { status: 'NO_PROFILE' },
+        });
+        if (updated.count > 0) {
+            console.log(`[Startup] Migrated ${updated.count} never-compressed SIZE_OK video(s) to NO_PROFILE`);
+        }
+    } catch (err) {
+        console.error('[Startup] Failed to migrate SIZE_OK videos to NO_PROFILE:', err);
+    }
+}
+
 app.listen(PORT, () => {
     console.log(`PEH Server listening on port ${PORT}`);
     // Start FS watchers for libraries with watchFs enabled (give Prisma/Redis a moment)
     setTimeout(() => {
         syncWatchers().catch(() => {});
-        hideExistingTrailers().catch(() => {});
+        hideExistingTrailers()
+            .then(() => migrateLegacySizeOkToNoProfile())
+            .catch(() => {});
     }, 3000);
 });

@@ -37,6 +37,7 @@ export function useAppState() {
     total: 0,
     UNTESTED: 0,
     SIZE_OK: 0,
+    NO_PROFILE: 0,
     SHOULD_COMPRESS: 0,
     COMPRESSING: 0,
     BYPASSED: 0,

@@ -226,7 +226,7 @@ export function Libraries({
   };
 
   const getLibraryStats = (library: Library): LibraryStats => {
-    return libraryStats[library.id] || { total: 0, UNTESTED: 0, SIZE_OK: 0, SHOULD_COMPRESS: 0, COMPRESSING: 0, BYPASSED: 0, FORCE_COMPRESS: 0, ERROR: 0 };
+    return libraryStats[library.id] || { total: 0, UNTESTED: 0, SIZE_OK: 0, NO_PROFILE: 0, SHOULD_COMPRESS: 0, COMPRESSING: 0, BYPASSED: 0, FORCE_COMPRESS: 0, ERROR: 0 };
   };
 
   return (
@@ -346,7 +346,7 @@ export function Libraries({
                 )}
 
                 {/* Stats */}
-                <div className="grid grid-cols-5 gap-1.5">
+                <div className="grid grid-cols-6 gap-1.5">
                   <div className="bg-muted/50 rounded-md p-1.5 text-center">
                     <div className="text-base font-bold text-app-text leading-tight">{stats.total}</div>
                     <div className="text-[10px] text-app-text-muted">Total</div>
@@ -358,6 +358,10 @@ export function Libraries({
                   <div className="bg-muted/50 rounded-md p-1.5 text-center">
                     <div className="text-base font-bold text-app-success leading-tight">{stats.SIZE_OK}</div>
                     <div className="text-[10px] text-app-text-muted">Taille OK</div>
+                  </div>
+                  <div className="bg-muted/50 rounded-md p-1.5 text-center">
+                    <div className="text-base font-bold text-app-text-muted leading-tight">{stats.NO_PROFILE ?? 0}</div>
+                    <div className="text-[10px] text-app-text-muted">Aucun profil</div>
                   </div>
                   <div className="bg-muted/50 rounded-md p-1.5 text-center">
                     <div className="text-base font-bold text-app-text-muted leading-tight">{stats.BYPASSED}</div>

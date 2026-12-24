@@ -72,7 +72,7 @@ export function LibraryDetail({
   // Data State
   const [serverVideos, setServerVideos] = useState<any[]>([]);
   const [stats, setStats] = useState({
-    total: 0, pending: 0, compressed: 0, bypassed: 0, compressing: 0,
+    total: 0, pending: 0, compressed: 0, noProfile: 0, bypassed: 0, compressing: 0,
     errors: 0, totalSize: 0, compressedSize: 0, spaceSaved: 0,
   });
   const [isLoading, setIsLoading] = useState(false);
@@ -117,6 +117,7 @@ export function LibraryDetail({
         UNTESTED: number;
         FORCE_COMPRESS: number;
         SIZE_OK: number;
+        NO_PROFILE: number;
         BYPASSED: number;
         COMPRESSING: number;
         ERROR: number;
@@ -128,6 +129,7 @@ export function LibraryDetail({
         total: data.total,
         pending: data.SHOULD_COMPRESS + data.UNTESTED + data.FORCE_COMPRESS,
         compressed: data.SIZE_OK || 0,
+        noProfile: data.NO_PROFILE || 0,
         bypassed: data.BYPASSED,
         compressing: data.COMPRESSING,
         errors: data.ERROR || 0,
@@ -223,6 +225,8 @@ export function LibraryDetail({
         return <Badge title={title} className={`${cls} bg-muted/50 text-app-text-muted border-app-border-light`}>En attente scan</Badge>;
       case 'SIZE_OK':
         return <Badge title={title} className={`${cls} bg-app-success/20 text-app-success border-app-success/30`}><CheckCircle className="w-3 h-3 mr-1" />Taille OK</Badge>;
+      case 'NO_PROFILE':
+        return <Badge title={title} className={`${cls} bg-muted/50 text-app-text-muted border-app-border-light`}><Info className="w-3 h-3 mr-1" />Aucun profil</Badge>;
       case 'SHOULD_COMPRESS':
         return <Badge title={title} className={`${cls} bg-app-warning/20 text-app-warning border-app-warning/30`}><AlertCircle className="w-3 h-3 mr-1" />À compresser</Badge>;
       case 'COMPRESSING':
@@ -403,12 +407,13 @@ export function LibraryDetail({
       )}
 
       {/* Compact stats bar */}
-      <div className="grid grid-cols-3 md:grid-cols-6 gap-2">
+      <div className="grid grid-cols-3 md:grid-cols-7 gap-2">
         {[
           { label: 'Total', value: stats.total, cls: 'text-app-text' },
           { label: 'En attente', value: stats.pending, cls: 'text-app-warning' },
           { label: 'En cours', value: stats.compressing, cls: 'text-primary' },
           { label: 'Taille OK', value: stats.compressed, cls: 'text-app-success' },
+          { label: 'Aucun profil', value: stats.noProfile, cls: 'text-app-text-muted' },
           { label: 'Exclues', value: stats.bypassed, cls: 'text-app-text-muted' },
           { label: 'Erreurs', value: stats.errors, cls: 'text-app-error' },
         ].map((s) => (
@@ -445,6 +450,7 @@ export function LibraryDetail({
               <option value="SHOULD_COMPRESS">À compresser</option>
               <option value="COMPRESSING">En cours</option>
               <option value="SIZE_OK">Taille OK</option>
+              <option value="NO_PROFILE">Aucun profil</option>
               <option value="BYPASSED">Bypassé</option>
               <option value="FORCE_COMPRESS">Forcée</option>
               <option value="ERROR">Erreur</option>
@@ -611,7 +617,7 @@ export function LibraryDetail({
                                   <Undo2 className="w-4 h-4 mr-2" /> Restaurer la sauvegarde
                                 </DropdownMenuItem>
                               )}
-                              {(video.status === 'SHOULD_COMPRESS' || video.status === 'UNTESTED' || video.status === 'SIZE_OK' || video.status === 'ERROR') && (
+                              {(video.status === 'SHOULD_COMPRESS' || video.status === 'UNTESTED' || video.status === 'SIZE_OK' || video.status === 'NO_PROFILE' || video.status === 'ERROR') && (
                                 <DropdownMenuItem onClick={() => handleActionAndRefresh(() => onSetOverride(video.id, 'FORCE_COMPRESS'))}>
                                   <Play className="w-4 h-4 mr-2" /> Forcer l'encodage
                                 </DropdownMenuItem>

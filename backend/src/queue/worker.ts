@@ -89,6 +89,9 @@ interface ExistingVideoRow {
     videoCodec: string | null;
     videoTags: string | null;
     seriesTitle: string | null;
+    status: string;
+    bypassReason: string | null;
+    isTrailer: boolean;
 }
 
 interface AnalyzeParams {
@@ -163,6 +166,28 @@ async function analyzeFile({ filePath, stat, existing, library, profiles }: Anal
         };
         const trailerId = await persistVideo(existing, trailerData);
         await clearVideoErrors(trailerId);
+        return { status: 'BYPASSED', matched: false };
+    }
+
+    // Bypass manuel (override utilisateur) : un rescan (même forcé) ne doit ni
+    // l'écraser ni relancer de dryrun. Les trailers (raison « Bande-annonce… »
+    // ou isTrailer) restent, eux, gérés par la détection ci-dessus/ci-dessous.
+    if (existing
+        && existing.status === 'BYPASSED'
+        && !existing.isTrailer
+        && !(existing.bypassReason ?? '').startsWith('Bande-annonce')) {
+        await prisma.video.update({
+            where: { id: existing.id },
+            data: {
+                filename: basename,
+                absolutePath: filePath,
+                lastModified: stat.mtime,
+                originalSizeBytes: statsSize,
+                status: 'BYPASSED',
+                isTrailer: false,
+                // bypassReason (et matchedProfileId/matchReason) conservés tels quels
+            },
+        });
         return { status: 'BYPASSED', matched: false };
     }
 
@@ -308,7 +333,9 @@ async function analyzeFile({ filePath, stat, existing, library, profiles }: Anal
             videoData.matchedProfileId = matchedProfile.id;
             videoData.matchReason = matchReason;
         } else {
-            videoData.status = 'SIZE_OK';
+            // Fichier neuf qu'aucun profil ne cible. « SIZE_OK » reste réservé
+            // aux fichiers déjà traités par Pouille et conformes.
+            videoData.status = 'NO_PROFILE';
         }
     }
 
@@ -348,6 +375,9 @@ async function runScan(job: Job) {
         videoCodec: true,
         videoTags: true,
         seriesTitle: true,
+        status: true,
+        bypassReason: true,
+        isTrailer: true,
     } as const;
 
     let existingVideos;
@@ -357,7 +387,7 @@ async function runScan(job: Job) {
         existingVideos = await prisma.video.findMany({
             where: {
                 libraryId: library.id,
-                status: { in: ['UNTESTED', 'SHOULD_COMPRESS', 'SIZE_OK'] },
+                status: { in: ['UNTESTED', 'SHOULD_COMPRESS', 'SIZE_OK', 'NO_PROFILE'] },
             },
             select: videoSelect,
         });

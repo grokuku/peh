@@ -332,7 +332,7 @@ export function evaluateProcessedVideo(
  */
 export async function matchLibraryVideos(libraryId: string): Promise<{
     matched: number;
-    sizeOk: number;
+    noProfile: number;
     errors: number;
 }> {
     console.log(`[Matcher] Running waterfall matching for library ${libraryId}`);
@@ -348,12 +348,12 @@ export async function matchLibraryVideos(libraryId: string): Promise<{
     const videos = await prisma.video.findMany({
         where: {
             libraryId,
-            status: { in: ['UNTESTED', 'SHOULD_COMPRESS', 'SIZE_OK'] },
+            status: { in: ['UNTESTED', 'SHOULD_COMPRESS', 'SIZE_OK', 'NO_PROFILE'] },
         },
     });
 
     let matched = 0;
-    let sizeOk = 0;
+    let noProfile = 0;
     let errors = 0;
 
     for (const video of videos) {
@@ -374,12 +374,12 @@ export async function matchLibraryVideos(libraryId: string): Promise<{
                 await prisma.video.update({
                     where: { id: video.id },
                     data: {
-                        status: 'SIZE_OK',
+                        status: 'NO_PROFILE',
                         matchedProfileId: null,
                         matchReason: null,
                     },
                 });
-                sizeOk++;
+                noProfile++;
             }
         } catch (err) {
             console.error(`[Matcher] Error matching video ${video.id}:`, err);
@@ -391,8 +391,8 @@ export async function matchLibraryVideos(libraryId: string): Promise<{
         }
     }
 
-    console.log(`[Matcher] Library ${libraryId}: ${matched} matched, ${sizeOk} size_ok, ${errors} errors`);
-    return { matched, sizeOk, errors };
+    console.log(`[Matcher] Library ${libraryId}: ${matched} matched, ${noProfile} no_profile, ${errors} errors`);
+    return { matched, noProfile, errors };
 }
 
 /**
