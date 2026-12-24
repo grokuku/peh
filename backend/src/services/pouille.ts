@@ -199,14 +199,15 @@ export interface PouilleDryRun {
  */
 function extractSection(stdout: string, title: string): string | null {
     const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const headerRe = new RegExp(`=+[ \\t]*${escaped}[ \\t]*=+`);
+    // En-tête = au moins DEUX `=` de chaque côté (les vrais en-têtes en ont 10).
+    const headerRe = new RegExp(`={2,}[ \\t]*${escaped}[ \\t]*={2,}`);
     const m = headerRe.exec(stdout);
     if (!m) return null;
     const after = stdout.slice(m.index + m[0].length);
     // Saut du seul retour à la ligne terminant l'en-tête (s'il existe) : le
     // contenu reste intact si l'en-tête est collé à sa première ligne.
     const body = after.replace(/^[ \t]*\n/, '');
-    const next = body.search(/(?:^|\n)[^\n]*?=+[ \t]*[^=\n]+[ \t]*=+/);
+    const next = body.search(/(?:^|\n)[^\n]*?={2,}[ \t]*[^=\n]+[ \t]*={2,}/);
     return next === -1 ? body : body.slice(0, next);
 }
 
@@ -236,6 +237,33 @@ function parseBitrateLine(section: string): bigint | undefined {
  *   Skipped / Completed (preceded by a random emoji — never parse the emoji)
  */
 export function parseDryRun(stdout: string): PouilleDryRun {
+    const safeStdout = String(stdout ?? '');
+    try {
+        return parseDryRunUnsafe(safeStdout);
+    } catch (err) {
+        // Filet de sécurité : une exception de parsing ne doit JAMAIS remonter
+        // dans le worker (elle mettrait le fichier — et toute la bibliothèque —
+        // en ERROR sans message exploitable).
+        return {
+            fatalError: `Sortie Pouille illisible (analyse impossible) : ${err instanceof Error ? err.message : String(err)}`,
+            alreadyEncoded: false,
+            metadata: {},
+            metadataPresent: false,
+            filtersChecked: false,
+            filtersPassed: false,
+            passedReasons: [],
+            rejectedReasons: [],
+            wouldEncode: false,
+            wouldRemux: false,
+            skipped: false,
+            completed: false,
+            timedOut: false,
+            rawOutput: safeStdout,
+        };
+    }
+}
+
+function parseDryRunUnsafe(stdout: string): PouilleDryRun {
     const result: PouilleDryRun = {
         alreadyEncoded: false,
         metadata: {},
@@ -278,6 +306,21 @@ export function parseDryRun(stdout: string): PouilleDryRun {
             result.alreadyEncoded = true;
             result.encodedOn = processedOnMatch[1].trim();
             result.processedKind = processedOnMatch[0].trim().toLowerCase().startsWith('remuxed') ? 'remuxed' : 'encoded';
+        }
+    }
+
+    // Repli : si la section « Preparing work » n'a pas pu être extraite
+    // (en-tête abîmé par le TTY), le statut « déjà traité » est cherché dans
+    // toute la sortie. Sans ce repli, un fichier déjà encodé/remuxé repartirait
+    // en « Réponse Pouille illisible » alors que son statut est bien présent.
+    if (!result.alreadyEncoded && !preparing) {
+        const fallbackOnMatch = stdout.match(/^(?:Encoded|Remuxed) on:\s*(.+)$/m);
+        if (fallbackOnMatch) {
+            result.alreadyEncoded = true;
+            result.encodedOn = fallbackOnMatch[1].trim();
+            result.processedKind = fallbackOnMatch[0].trim().toLowerCase().startsWith('remuxed') ? 'remuxed' : 'encoded';
+            result.fromBytes = parseSizeMatch(stdout, 'From');
+            result.toBytes = parseSizeMatch(stdout, 'To');
         }
     }
 

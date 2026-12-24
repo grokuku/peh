@@ -272,11 +272,23 @@ async function analyzeFile({ filePath, stat, existing, library, profiles }: Anal
                 verdict = dry;
             } else if (profile.brBracket || profile.tagFilter || profile.maxGrowthRatio != null) {
                 const res = await runScanDryRun(filePath, profile);
-                // Une sortie tronquée (timeout) ne doit pas être lue comme
-                // « filtres OK » : sans métadonnées ni statut déjà encodé, le
-                // verdict de filtre est inconnu → échec explicite.
-                if (res.fatalError || (!res.metadataPresent && !res.alreadyEncoded)) {
-                    throw scanFailureFromDryRun(res);
+                // Seule une erreur Pouille explicite remonte.
+                if (res.fatalError) throw scanFailureFromDryRun(res);
+                // Verdict de filtre inconnu (sortie sans section exploitable :
+                // timeout, argument refusé, sortie tronquée…) : on ne peut pas
+                // conclure que les filtres passent, donc le profil n'est PAS
+                // retenu (fail-closed) — mais le fichier reste valide : ses
+                // métadonnées viennent déjà de la 1ère dryrun. Ne JAMAIS
+                // transformer ça en ERROR de scan (régression : toute la
+                // bibliothèque passait en ERROR).
+                if (!res.metadataPresent && !res.alreadyEncoded) {
+                    const secs = Math.round((res.timeoutMs ?? 0) / 1000);
+                    console.warn(
+                        `[Worker] Profil « ${profile.name} » non évaluable pour ${filePath}`
+                        + (res.timedOut ? ` (dryrun interrompue après ${secs > 0 ? secs : '?'} s)` : '')
+                        + ` — profil ignoré : ${cleanPouilleOutput(res.rawOutput, 300).replace(/\s*\n\s*/g, ' | ')}`,
+                    );
+                    continue;
                 }
                 verdict = res;
             }
